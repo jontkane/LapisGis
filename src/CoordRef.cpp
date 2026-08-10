@@ -46,7 +46,7 @@ namespace lapis {
 		setZUnits(zUnits);
 	}
 
-	CoordRef::CoordRef(const SharedPJ& pj)
+	CoordRef::CoordRef(const ThreadSafeSharedPJ& pj)
 	{
 		_p = pj;
 		_zUnits = _inferZUnits();
@@ -148,8 +148,8 @@ namespace lapis {
 			}
 		}
 
-		SharedPJ thishoriz = getHorizontalCrs(_p);
-		SharedPJ otherhoriz = getHorizontalCrs(other._p);
+		ThreadSafeSharedPJ thishoriz = getHorizontalCrs(_p);
+		ThreadSafeSharedPJ otherhoriz = getHorizontalCrs(other._p);
 		bool result = proj_is_equivalent_to(thishoriz.get(), otherhoriz.get(), PJ_COMP_EQUIVALENT);
 
 		{
@@ -175,7 +175,7 @@ namespace lapis {
 		if (isEmpty()) {
 			return true;
 		}
-        SharedPJ horiz = getHorizontalCrs(_p);
+        ThreadSafeSharedPJ horiz = getHorizontalCrs(_p);
 		if (horiz && proj_get_type(horiz.get()) == PJ_TYPE_PROJECTED_CRS) {
 			return true;
         }
@@ -190,12 +190,12 @@ namespace lapis {
 			return std::optional<LinearUnit>();
 		}
 
-		SharedPJ horiz = getHorizontalCrs(_p);
+		ThreadSafeSharedPJ horiz = getHorizontalCrs(_p);
 		if (!horiz) {
 			return linearUnitPresets::unknownLinear;
         }
 
-		SharedPJ cs = makeSharedPJ(proj_crs_get_coordinate_system(ProjContextByThread::get(), horiz.get()));
+		ThreadSafeSharedPJ cs(proj_crs_get_coordinate_system(ProjContextByThread::get(), horiz.get()));
 		if (!cs) {
 			return std::optional<LinearUnit>();
 		}
@@ -221,7 +221,6 @@ namespace lapis {
 
 	void CoordRef::setZUnits(const LinearUnit& zUnits) {
 		_zUnits = zUnits;
-        _hashCache = std::make_shared<HashCache>(); //this object is no longer identical to anything it's copy-constructed from
 	}
 
 	bool CoordRef::hasVertDatum() const {
@@ -234,12 +233,12 @@ namespace lapis {
 		}
 		PJ_TYPE t = proj_get_type(_p.get());
 
-		auto epsgFromCRS = [&](const SharedPJ& pj)->std::string {
+		auto epsgFromCRS = [&](const ThreadSafeSharedPJ& pj)->std::string {
 			PJIdentifyWrapper matches{ pj };
 			if (!proj_list_get_count(matches.getObjList())) {
 				return "Unknown";
 			}
-			SharedPJ epsgcrs = makeSharedPJ(proj_list_get(ProjContextByThread::get(),matches.getObjList(),0));
+			ThreadSafeSharedPJ epsgcrs = ThreadSafeSharedPJ(proj_list_get(ProjContextByThread::get(),matches.getObjList(),0));
 			const char* code = proj_get_id_code(epsgcrs.get(), 0);
 			if (code == nullptr) {
 				return "Unknown";
@@ -252,9 +251,9 @@ namespace lapis {
 			return epsgFromCRS(_p);
 		}
 		else {
-			SharedPJ horiz = getSubCrs(_p, 0);
+			ThreadSafeSharedPJ horiz = getSubCrs(_p, 0);
 			std::string out = epsgFromCRS(horiz);
-			SharedPJ vert = getSubCrs(_p, 1);
+			ThreadSafeSharedPJ vert = getSubCrs(_p, 1);
 			out = out + '+' + epsgFromCRS(vert);
 			return out;
 		}
@@ -272,7 +271,7 @@ namespace lapis {
 			return *this;
 		}
 		else if (std::regex_match(epsg, vertunknown)) {
-			SharedPJ horiz = getSubCrs(_p, 0);
+			ThreadSafeSharedPJ horiz = getSubCrs(_p, 0);
 			CoordRef out = CoordRef(CoordRef(horiz).getEPSG());
 			LinearUnit vertUnits = getZUnits();
 			out.setZUnits(vertUnits);
@@ -294,11 +293,11 @@ namespace lapis {
 		return _p.get();
 	}
 
-	SharedPJ& CoordRef::getSharedPtr() {
+	ThreadSafeSharedPJ& CoordRef::getSharedPtr() {
 		return _p;
 	}
 
-	const SharedPJ& CoordRef::getSharedPtr() const {
+	const ThreadSafeSharedPJ& CoordRef::getSharedPtr() const {
 		return _p;
 	}
 
@@ -321,20 +320,17 @@ namespace lapis {
 
 	size_t CoordRef::hash() const
 	{
-		_updateCache();
-        return _hashCache->hash;
+        return (_p.hash() << 1) ^ std::hash<std::string>()(_zUnits.name());
 	}
 
 	bool CoordRef::equalForHash(const CoordRef& other) const
 	{
-		_updateCache();
-		other._updateCache();
-        return _hashCache->wkt == other._hashCache->wkt && _hashCache->zUnitName == other._hashCache->zUnitName;
+        return _p.equals(other._p) && _zUnits.isConsistent(other._zUnits);
 	}
 
 	void CoordRef::_crsFromString(const std::string& s) {
 		if (!s.size()) {
-			_p = SharedPJ();
+			_p = ThreadSafeSharedPJ();
 			return;
 		}
 		std::ifstream ifs;
@@ -436,7 +432,7 @@ namespace lapis {
 			const char* r_crs = rast->GetProjectionRef();
 
 			if (r_crs == nullptr) {
-				_p = SharedPJ();
+				_p = ThreadSafeSharedPJ();
 				return;
 			}
 			_p = projCreateWrapper(std::string(r_crs));
@@ -462,8 +458,8 @@ namespace lapis {
 			std::optional<LinearUnit> u = getXYLinearUnits();
 			return u.value_or(linearUnitPresets::unknownLinear);
 		}
-		SharedPJ vert = getSubCrs(_p, 1);
-		SharedPJ cs = makeSharedPJ(
+		ThreadSafeSharedPJ vert = getSubCrs(_p, 1);
+		ThreadSafeSharedPJ cs(
 			proj_crs_get_coordinate_system(ProjContextByThread::get(), vert.get())
 		);
 		double convFactor = 0;
@@ -473,24 +469,6 @@ namespace lapis {
 			&convFactor, &unitName,
 			nullptr, nullptr);
 		return LinearUnit(std::string(unitName), convFactor);
-	}
-
-	void CoordRef::_updateCache() const
-	{
-		if (!_hashCache) {
-			_hashCache = std::make_shared<HashCache>();
-        }
-		if (_hashCache->valid) {
-			return;
-        }
-        std::scoped_lock lock{ _hashCache->mut };
-		if (_hashCache->valid) {
-			return;
-		}
-        _hashCache->wkt = getCompleteWKT();
-        _hashCache->zUnitName = _zUnits.name() + "|" + std::to_string(_zUnits.convertOneFromThis(1, linearUnitPresets::meter));
-        _hashCache->hash = std::hash<std::string>()(_hashCache->wkt + _hashCache->zUnitName);
-        _hashCache->valid = true;
 	}
 
 	bool CoordRefComparator::operator()(const CoordRef& a, const CoordRef& b) const

@@ -12,15 +12,7 @@ namespace lapis{
 		}
 	}
 
-	PJ* CoordTransform::getPtr() {
-		return _tr.get();
-	}
-
-	const PJ * CoordTransform::getPtr() const {
-		return _tr.get();
-	}
-
-	const SharedPJ& CoordTransform::getSharedPtr() const
+	const ThreadSafeSharedPJ& CoordTransform::getSharedPtr() const
 	{
 		return _tr;
 	}

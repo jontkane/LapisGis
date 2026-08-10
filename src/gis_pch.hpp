@@ -20,6 +20,9 @@
 #include<shared_mutex>
 #include<queue>
 
+//boost
+#include<boost/container_hash/hash.hpp>
+
 //lazperf
 #pragma warning (push)
 #pragma warning (disable : 26495)

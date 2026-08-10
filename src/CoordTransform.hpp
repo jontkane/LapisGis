@@ -12,10 +12,7 @@ namespace lapis {
 	public:
 		friend class CoordTransformFactory;
 
-		PJ* getPtr();
-		const PJ* getPtr() const;
-
-		const SharedPJ& getSharedPtr() const;
+		const ThreadSafeSharedPJ& getSharedPtr() const;
 
 		//T should be a class with member doubles x and y for transformXY, and member doubles x, y, and z for transformXYZ
 		template<class T>
@@ -36,7 +33,7 @@ namespace lapis {
 		const CoordRef& dst() const;
 
 	private:
-		SharedPJ _tr;
+		mutable ThreadSafeSharedPJ _tr; //mutable because proj_trans_generic needs a non-const PJ* for some reason
 		LinearUnitConverter _conv;
 		bool _needZConv;
 		bool _needXYConv;

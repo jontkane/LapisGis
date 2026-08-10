@@ -21,17 +21,53 @@ namespace lapis {
 		static PJ_CONTEXT* get();
 	};
 
-	SharedPJ projCreateWrapper(const std::string& s);
-	SharedPJ projCrsToCrsWrapper(SharedPJ from, SharedPJ to);
-	SharedPJ getSubCrs(const SharedPJ base, int index);
+	class ThreadSafeSharedPJ {
+	public:
+		ThreadSafeSharedPJ();
 
-	SharedPJ sharedPJFromOSR(const OGRSpatialReference& osr);
+		//This takes ownership of the PJ*
+		//It should be called in the same thread that created the PJ--ideally on the very next line
+		//Otherwise, the contexts may be different
+		ThreadSafeSharedPJ(PJ* master);
 
-    SharedPJ getHorizontalCrs(const SharedPJ& crs);
+		PJ* get();
+		const PJ* get() const;
+		bool equals(const ThreadSafeSharedPJ& other) const;
+		size_t hash() const;
+
+		PJ* operator->();
+		const PJ* operator->() const;
+		PJ& operator*();
+		const PJ& operator*() const;
+		operator bool() const;
+
+	private:
+		SharedPJ _master;
+		mutable std::shared_ptr<std::shared_mutex> _mapMutex;
+		mutable std::shared_ptr<std::unordered_map<std::thread::id, SharedPJ>> _threadMap;
+
+		mutable std::shared_ptr<std::mutex> _cacheMutex;
+		struct WktHash {
+			mutable std::string wkt;
+			mutable size_t hash = 0;
+			mutable bool valid = false;
+		};
+		std::shared_ptr<WktHash> _wktCache = std::make_shared<WktHash>();
+
+		void _makeValidCache() const;
+	};
+
+	ThreadSafeSharedPJ projCreateWrapper(const std::string& s);
+	ThreadSafeSharedPJ projCrsToCrsWrapper(ThreadSafeSharedPJ from, ThreadSafeSharedPJ to);
+	ThreadSafeSharedPJ getSubCrs(const ThreadSafeSharedPJ base, int index);
+
+	ThreadSafeSharedPJ sharedPJFromOSR(const OGRSpatialReference& osr);
+
+    ThreadSafeSharedPJ getHorizontalCrs(const ThreadSafeSharedPJ& crs);
 
 	class PJIdentifyWrapper {
 	public:
-		PJIdentifyWrapper(const SharedPJ& p, const std::string& auth = "EPSG");
+		PJIdentifyWrapper(const ThreadSafeSharedPJ& p, const std::string& auth = "EPSG");
 		~PJIdentifyWrapper();
 
 		const int* getConfidence() const;

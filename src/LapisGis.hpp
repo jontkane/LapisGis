@@ -25,6 +25,7 @@
 #include"RasterAlgos.hpp"
 #include"Unit.hpp"
 #include"Vector.hpp"
+#include"DiskBackedRaster.hpp"
 
 namespace lapis {
 

@@ -19,7 +19,7 @@ namespace lapis {
 		CoordRef(const std::string& s, LinearUnit zUnits);
 		CoordRef(const char* s);
 		CoordRef(const char* s, LinearUnit zUnits);
-		CoordRef(const SharedPJ& pj);
+		CoordRef(const ThreadSafeSharedPJ& pj);
 		CoordRef(const LasIO& las);
 		CoordRef(const OGRSpatialReference* osr);
 
@@ -43,6 +43,7 @@ namespace lapis {
 		//returns true if the z units of the two coordrefs are the same, or if one or both are unknown
 		bool isConsistentZUnits(const CoordRef& other) const;
 
+		//return true if isConsistentCRSOnly is true, and the two CoordRefs haven't had their Z units set to different values
 		//return true if isConsistentCRSOnly is true, and the two CoordRefs haven't had their Z units set to different values
 		bool isConsistent(const CoordRef& other) const;
 
@@ -74,8 +75,8 @@ namespace lapis {
 		PJ* getPtr();
 		const PJ* getPtr() const;
 
-		SharedPJ& getSharedPtr();
-		const SharedPJ& getSharedPtr() const;
+		ThreadSafeSharedPJ& getSharedPtr();
+		const ThreadSafeSharedPJ& getSharedPtr() const;
 
         OGRSpatialReference* gdalSpatialRef() const;
 
@@ -83,7 +84,7 @@ namespace lapis {
 		bool equalForHash(const CoordRef& other) const;
 
 	private:
-		SharedPJ _p;
+		ThreadSafeSharedPJ _p;
 		LinearUnit _zUnits;
 
 		void _crsFromString(const std::string& s);
@@ -92,23 +93,12 @@ namespace lapis {
 		void _crsFromVector(const std::string& s);
 		void _crsFromLasIO(const LasIO& las);
 		LinearUnit _inferZUnits();
-		void _updateCache() const;
-
 
 		struct GdalCache {
 			mutable std::mutex mut;
             mutable SharedOGRSpatialRef spatialRef = nullptr;
 		};
         mutable std::shared_ptr<GdalCache> _gdalCache = std::make_shared<GdalCache>();
-
-		struct HashCache {
-			mutable bool valid = false;
-			mutable size_t hash = 0;
-			mutable std::string wkt;
-			mutable std::string zUnitName;
-			mutable std::mutex mut;
-		};
-        mutable std::shared_ptr<HashCache> _hashCache = std::make_shared<HashCache>();
 	};
 
 	class CoordRefComparator {
