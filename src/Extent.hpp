@@ -33,6 +33,9 @@ namespace lapis {
 		//creates an extent from an already-opened las file to avoid double hitting the harddrive
 		Extent(const LasIO& las);
 
+		//from DtmHeader
+		Extent(const DtmHeader& dtm);
+
 		//return the internal objects
 		const CoordRef& crs() const;
 		coord_t xmin() const;
@@ -81,6 +84,7 @@ namespace lapis {
 		void extentInitFromGDALRaster(const UniqueGdalDataset& wgd, const std::array<double, 6>& geotrans);
 
 		void _setFromLasIO(const LasIO& las);
+        void _extentInitFromDtmHeader(const DtmHeader& dtm);
 	};
 
 	bool operator==(const Extent& lhs, const Extent& rhs);

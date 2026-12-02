@@ -35,6 +35,11 @@ namespace lapis {
 
 			init = true;
 		}
+        if (ext == ".dtm") {
+			DtmHeader dtm = DtmHeader::read(filename);
+            _extentInitFromDtmHeader(dtm);
+            init = true;
+        }
 
 		if (!init) {
 			UniqueGdalDataset wgd = rasterGDALWrapper(filename);
@@ -77,6 +82,9 @@ namespace lapis {
 	Extent::Extent(const LasIO& las)
 	{
 		_setFromLasIO(las);
+	}
+	Extent::Extent(const DtmHeader& dtm) {
+		_extentInitFromDtmHeader(dtm);
 	}
 
 	//return the internal objects
@@ -185,6 +193,32 @@ namespace lapis {
 		_xmax = las.header.xmax;
 		_ymin = las.header.ymin;
 		_ymax = las.header.ymax;
+		checkValidExtent();
+	}
+
+	void Extent::_extentInitFromDtmHeader(const DtmHeader& dtm)
+	{
+		_xmin = dtm.x - dtm.dx / 2;
+        _xmax = _xmin + dtm.dx * dtm.cols;
+        _ymin = dtm.y - dtm.dy / 2;
+        _ymax = _ymin + dtm.dy * dtm.rows;
+		checkValidExtent();
+
+		try {
+			_crs = CoordRef(dtm);
+		}
+		catch (const UnableToDeduceCRSException&) {
+			_crs = CoordRef();
+			LinearUnit zUnits = linearUnitPresets::unknownLinear;
+			if (dtm.zUnits == 1) {
+				zUnits = linearUnitPresets::meter;
+			}
+			else if (dtm.zUnits == 0) {
+				zUnits = linearUnitPresets::usSurveyFoot;
+			}
+
+			_crs.setZUnits(zUnits);
+		}
 	}
 
 

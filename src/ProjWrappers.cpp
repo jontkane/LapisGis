@@ -241,9 +241,10 @@ namespace lapis {
 
 		{
             std::shared_lock<std::shared_mutex> lock{ *_mapMutex };
-            if (_threadMap->count(thisthread)) {
-                return _threadMap->at(thisthread).get();
-            }
+			auto it = _threadMap->find(thisthread);
+			if (it != _threadMap->end()) {
+				return it->second.get();
+			}
 		}
 
         std::unique_lock<std::shared_mutex> lock{ *_mapMutex };
@@ -308,6 +309,12 @@ namespace lapis {
 	ThreadSafeSharedPJ::operator bool() const
 	{
 		return static_cast<bool>(_master);
+	}
+	std::uint64_t ThreadSafeSharedPJ::id() const noexcept {
+		return _id;
+	}
+	bool ThreadSafeSharedPJ::empty() const noexcept {
+		return !_master;
 	}
 	void ThreadSafeSharedPJ::_makeValidCache() const
 	{

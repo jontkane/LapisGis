@@ -6,6 +6,7 @@
 #include"GDALWrappers.hpp"
 #include"lasio.hpp"
 #include"Unit.hpp"
+#include"dtm.hpp"
 
 
 namespace lapis {
@@ -22,6 +23,7 @@ namespace lapis {
 		CoordRef(const ThreadSafeSharedPJ& pj);
 		CoordRef(const LasIO& las);
 		CoordRef(const OGRSpatialReference* osr);
+		CoordRef(const DtmHeader& dtm);
 
 		const std::string getPrettyWKT() const;
 
@@ -95,8 +97,8 @@ namespace lapis {
 		LinearUnit _inferZUnits();
 
 		struct GdalCache {
-			mutable std::mutex mut;
-            mutable SharedOGRSpatialRef spatialRef = nullptr;
+			mutable std::once_flag initFlag;
+			mutable SharedOGRSpatialRef spatialRef = nullptr;
 		};
         mutable std::shared_ptr<GdalCache> _gdalCache = std::make_shared<GdalCache>();
 	};

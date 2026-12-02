@@ -66,6 +66,9 @@ namespace lapis {
 		if (!_tr) {
 			return;
 		}
+		if (startIdx >= points.size()) {
+			return;
+		}
 		if (_needXYConv) {
 			proj_trans_generic(_tr.get(), PJ_FWD,
 				&(points[startIdx].x), sizeof(T), points.size() - startIdx,
@@ -78,6 +81,9 @@ namespace lapis {
 	template<class T>
 	inline void CoordTransform::transformXYZ(std::vector<T>& points, size_t startIdx) const {
 		if (!points.size()) {
+			return;
+		}
+		if (startIdx >= points.size()) {
 			return;
 		}
 		//the caching here kind of sucks; potentially a place to optimize if necessary
@@ -109,9 +115,6 @@ namespace lapis {
 	inline void CoordTransform::transformXYZGeneric(size_t count, T* x, size_t xSpan, T* y, size_t ySpan, T* z, size_t zSpan) const
 	{
 		if (!count) {
-			return;
-		}
-		if (!_tr) {
 			return;
 		}
 		if (_needXYConv) {

@@ -35,12 +35,20 @@ namespace lapis {
 	}
 
 	Alignment::Alignment(const std::string& filename) {
-		UniqueGdalDataset wgd = rasterGDALWrapper(filename);
-		if (!wgd) {
-			throw InvalidRasterFileException("Error reading " + filename + " as an alignment");
+        namespace fs = std::filesystem;
+        if (fs::path(filename).extension() == ".dtm") {
+            DtmHeader dtm = DtmHeader::read(filename);
+            _alignmentInitFromDtmHeader(dtm);
+            return;
 		}
-		alignmentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
-		checkValidAlignment();
+		else {
+			UniqueGdalDataset wgd = rasterGDALWrapper(filename);
+			if (!wgd) {
+				throw InvalidRasterFileException("Error reading " + filename + " as an alignment");
+			}
+			alignmentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
+			checkValidAlignment();
+		}
 	}
 
 	Alignment::Alignment(const UniqueGdalDataset& ugd) {
@@ -50,6 +58,11 @@ namespace lapis {
 		alignmentInitFromGDALRaster(ugd, getGeoTrans(ugd, "could not read geotransform from GDALDataset"));
 		checkValidAlignment();
     }
+
+	Alignment::Alignment(const DtmHeader& dtm)
+	{
+		_alignmentInitFromDtmHeader(dtm);
+	}
 
 	Extent Alignment::alignExtent(const Extent& e, const SnapType snap) const {
 		if (!_crs.isConsistentHoriz(e.crs())) {
@@ -328,4 +341,13 @@ namespace lapis {
 
 		return consistent;
 	}
+
+    void Alignment::_alignmentInitFromDtmHeader(const DtmHeader& dtm) {
+		_extentInitFromDtmHeader(dtm);
+        _nrow = dtm.rows;
+        _ncol = dtm.cols;
+        _xres = dtm.dx;
+        _yres = dtm.dy;
+		checkValidAlignment();
+    }
 }

@@ -5,6 +5,7 @@
 #include"gis_pch.hpp"
 #include"Alignment.hpp"
 #include"Vector.hpp"
+#include"dtm.hpp"
 
 namespace lapis {
 
@@ -345,6 +346,8 @@ namespace lapis {
 
 		template<class GEOMETRY>
 		void _maskByVector(const VectorDataset<GEOMETRY>& vect);
+
+		void _readDtmData(const std::string& file, const DtmHeader& dtm, rowcol_t startRow, rowcol_t startCol);
 	};
 
 	template<class T>
@@ -755,34 +758,53 @@ namespace lapis {
 
 	template<class T>
 	Raster<T>::Raster(const std::string& filename, const int band) {
-
-		UniqueGdalDataset wgd = rasterGDALWrapper(filename);
-		if (!wgd) {
-			throw InvalidRasterFileException("Unable to open " + filename + " as a raster");
-		}
-		alignmentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
-		checkValidAlignment();
-
-		_data.resize(ncell());
-
-		GDALRasterBand* rBand = wgd->GetRasterBand(band);
-		double naValue = rBand->GetNoDataValue();
-		CPLErr err = rBand->RasterIO(GF_Read, 0, 0, _ncol, _nrow, _data.value().data(), _ncol, _nrow, GDT(), 0, 0);
-		if (err > CE_Warning) {
-			throw InvalidRasterFileException("Error reading raster data from " + filename);
-        }
-
-		for (cell_t cell = 0; cell < ncell(); ++cell) {
-			double asDouble = (double)_data.value()[cell];
-			if (asDouble != naValue && !(naValue < -2000000 && asDouble < -2000000) && !std::isnan(asDouble)) {
-				_data.has_value()[cell] = true;
+        namespace fs = std::filesystem;
+		if (fs::path(filename).extension() != ".dtm") { //GDAL path
+			UniqueGdalDataset wgd = rasterGDALWrapper(filename);
+			if (!wgd) {
+				throw InvalidRasterFileException("Unable to open " + filename + " as a raster");
 			}
+			alignmentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
+			checkValidAlignment();
+
+			_data.resize(ncell());
+
+			GDALRasterBand* rBand = wgd->GetRasterBand(band);
+            if (!rBand) {
+                throw InvalidRasterFileException("Unable to open band " + std::to_string(band) + " in " + filename);
+            }
+			double naValue = rBand->GetNoDataValue();
+			CPLErr err = rBand->RasterIO(GF_Read, 0, 0, _ncol, _nrow, _data.value().data(), _ncol, _nrow, GDT(), 0, 0);
+			if (err > CE_Warning) {
+				throw InvalidRasterFileException("Error reading raster data from " + filename);
+			}
+
+			for (cell_t cell = 0; cell < ncell(); ++cell) {
+				double asDouble = (double)_data.value()[cell];
+				if (asDouble != naValue && !(naValue < -2000000 && asDouble < -2000000) && !std::isnan(asDouble)) {
+					_data.has_value()[cell] = true;
+				}
+			}
+		}
+        else { //DTM path
+			if (band != 1)
+				throw InvalidRasterFileException(
+					"DTM files contain only one raster band");
+
+            DtmHeader dtm = DtmHeader::read(filename);
+			_alignmentInitFromDtmHeader(dtm);
+            _data.resize(ncell());
+            _readDtmData(filename, dtm, 0, 0);
 		}
 	}
 
 	template<class T>
-	Raster<T>::Raster(const std::string& filename, const Extent& e, SnapType snap, const int band) {
-
+	Raster<T>::Raster(
+		const std::string& filename,
+		const Extent& e,
+		SnapType snap,
+		const int band)
+	{
 		Alignment a = Alignment(filename);
 		Extent snapE = a.alignExtent(e, snap);
 		snapE = cropExtent(snapE, a);
@@ -800,20 +822,54 @@ namespace lapis {
 		checkValidAlignment();
 
 		_data.resize(ncell());
-		UniqueGdalDataset wgd = rasterGDALWrapper(filename);
-		if (!wgd) {
-			throw InvalidRasterFileException("Unable to open " + filename + " as a raster");
+
+		if (std::filesystem::path(filename).extension() == ".dtm") { //DTM path
+			if (band != 1)
+				throw InvalidRasterFileException(
+					"DTM files contain only one raster band");
+
+			DtmHeader dtm = DtmHeader::read(filename);
+
+			_readDtmData(
+				filename,
+				dtm,
+				rc.minrow,
+				rc.mincol
+			);
 		}
-		GDALRasterBand* rBand = wgd->GetRasterBand(band);
-		T naValue = (T)(rBand->GetNoDataValue());
-		CPLErr err = rBand->RasterIO(GF_Read, rc.mincol, rc.minrow, _ncol, _nrow, _data.value().data(), _ncol, _nrow, GDT(), 0, 0);
-		if (err > CE_Warning) {
-			throw InvalidRasterFileException("Error reading raster data from " + filename);
-		}
-		for (cell_t cell = 0; cell < ncell(); ++cell) {
-			double asDouble = _data.value()[cell];
-			if (asDouble != naValue && !(naValue < -2000000 && asDouble < -2000000) && !std::isnan(asDouble)) {
-				_data.has_value()[cell] = true;
+		else { //GDAL path
+			UniqueGdalDataset wgd = rasterGDALWrapper(filename);
+			if (!wgd) {
+				throw InvalidRasterFileException(
+					"Unable to open " + filename + " as a raster");
+			}
+
+			GDALRasterBand* rBand = wgd->GetRasterBand(band);
+			T naValue = (T)(rBand->GetNoDataValue());
+
+			CPLErr err = rBand->RasterIO(
+				GF_Read,
+				rc.mincol, rc.minrow,
+				_ncol, _nrow,
+				_data.value().data(),
+				_ncol, _nrow,
+				GDT(), 0, 0
+			);
+
+			if (err > CE_Warning) {
+				throw InvalidRasterFileException(
+					"Error reading raster data from " + filename);
+			}
+
+			for (cell_t cell = 0; cell < ncell(); ++cell) {
+				double asDouble = _data.value()[cell];
+
+				if (asDouble != naValue &&
+					!(naValue < -2000000 && asDouble < -2000000) &&
+					!std::isnan(asDouble))
+				{
+					_data.has_value()[cell] = true;
+				}
 			}
 		}
 	}
@@ -1352,6 +1408,91 @@ namespace lapis {
 			}
 		}
 
+	}
+
+
+	template<class T>
+	void Raster<T>::_readDtmData(const std::string& file, const DtmHeader& dtm, rowcol_t startRow, rowcol_t startCol) {
+        std::ifstream in(file, std::ios::binary);
+		if (!in)
+			throw InvalidRasterFileException("Unable to open DTM file");
+
+		int16_t dataType = dtm.dataType;
+        //0 = int16_t, 1 = int32_t, 2 = float32_t, 3 = float64_t
+		size_t valueSize;
+		switch (dtm.dataType) {
+		case 0: valueSize = sizeof(int16_t); break;
+		case 1: valueSize = sizeof(int32_t); break;
+		case 2: valueSize = sizeof(float);   break;
+		case 3: valueSize = sizeof(double);  break;
+		default:
+			throw InvalidRasterFileException("Unsupported data type in DTM file");
+		}
+		const size_t columnSize = static_cast<size_t>(dtm.rows) * valueSize;
+
+		if (startRow > dtm.rows ||
+			startCol > dtm.cols ||
+			nrow() > dtm.rows - startRow ||
+			ncol() > dtm.cols - startCol)
+		{
+			throw std::runtime_error("DTM window outside raster bounds");
+		}
+	
+		auto convertToT = [&](const char* dataPtr) -> xtl::xoptional<T> {
+			auto convert = [&](auto value) -> xtl::xoptional<T> {
+				xtl::xoptional<T> result;
+				result.value() = static_cast<T>(value);
+				result.has_value() = value >= 0;
+				return result;
+				};
+
+			switch (dtm.dataType) {
+			case 0: {
+				int16_t value;
+				std::memcpy(&value, dataPtr, sizeof(value));
+				return convert(value);
+			}
+			case 1: {
+				int32_t value;
+				std::memcpy(&value, dataPtr, sizeof(value));
+				return convert(value);
+			}
+			case 2: {
+				float value;
+				std::memcpy(&value, dataPtr, sizeof(value));
+				return convert(value);
+			}
+			case 3: {
+				double value;
+				std::memcpy(&value, dataPtr, sizeof(value));
+				return convert(value);
+			}
+			default:
+				throw InvalidRasterFileException("Unsupported data type in DTM file");
+			}
+			};
+
+		for (rowcol_t col = startCol; col < startCol + ncol(); ++col) {
+			std::streampos start = 200; //header size
+			//DTM is col-major
+			start += col * columnSize;
+			//southern values are first, so the row needs to be flipped
+			rowcol_t flippedRowStart = dtm.rows - startRow - nrow();
+            start += flippedRowStart * valueSize;
+
+            in.seekg(start);
+
+			std::streamsize count = nrow() * valueSize;
+
+            std::vector<char> buffer(count);
+            in.read(buffer.data(), count);
+            for (rowcol_t row = 0; row < nrow(); ++row) {
+				const char* dataPtr = buffer.data() + (nrow() - 1 - row) * valueSize;
+                xtl::xoptional<T> value = convertToT(dataPtr);
+                cell_t cell = cellFromRowColUnsafe(row, col - startCol);
+                _data[cell] = value;
+            }
+		}
 	}
 	
 }

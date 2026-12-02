@@ -39,7 +39,10 @@ namespace lapis {
 		const PJ* operator->() const;
 		PJ& operator*();
 		const PJ& operator*() const;
-		operator bool() const;
+		explicit operator bool() const;
+
+		std::uint64_t id() const noexcept;
+		bool empty() const noexcept;
 
 	private:
 		SharedPJ _master;
@@ -55,6 +58,9 @@ namespace lapis {
 		std::shared_ptr<WktHash> _wktCache = std::make_shared<WktHash>();
 
 		void _makeValidCache() const;
+
+		inline static std::atomic<std::uint64_t> _nextId{ 1 };
+		std::uint64_t _id = _nextId.fetch_add(1, std::memory_order_relaxed);
 	};
 
 	ThreadSafeSharedPJ projCreateWrapper(const std::string& s);

@@ -19,6 +19,9 @@ namespace lapis{
 
 	CoordXY CoordTransform::transformSingleXY(coord_t x, coord_t y) const
 	{
+		if (!_needXYConv) {
+			return { x, y };
+		}
 		proj_trans_generic(_tr.get(), PJ_FWD,
 			&x, 0, 1,
 			&y, 0, 1,

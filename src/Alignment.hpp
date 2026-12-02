@@ -6,6 +6,7 @@
 #include"GisExceptions.hpp"
 #include"extent.hpp"
 #include"QuadExtent.hpp"
+#include"dtm.hpp"
 
 
 namespace lapis {
@@ -46,6 +47,9 @@ namespace lapis {
 
 		//Constructor from GDALDataset
         Alignment(const UniqueGdalDataset& ugd);
+
+		//Constructor from DTM
+        Alignment(const DtmHeader& dtm);
 
 		Alignment(const Alignment&) = default;
 
@@ -207,6 +211,7 @@ namespace lapis {
 
 		void checkValidAlignment();
 		void alignmentInitFromGDALRaster(const UniqueGdalDataset& wgd, const std::array<double, 6>& geotrans);
+        void _alignmentInitFromDtmHeader(const DtmHeader& dtm);
 
 		//These functions just throw if the given values are outside the bounds of the alignment
 		void _checkX(const coord_t x) const {
