@@ -10,6 +10,11 @@ namespace lapis {
     Unit::Unit(UnitType type, const std::string& name, double convToSI)
         : _type(type), _name(name), _convToSI(convToSI), _isUnknown(false)
     {
+        if (!std::isfinite(convToSI) || convToSI <= 0) {
+            throw ImproperUnitsException(
+                "Invalid conversion factor for " + name
+            );
+        }
     }
 
     const std::string& Unit::name() const {
@@ -36,12 +41,18 @@ namespace lapis {
         if (_type != sourceUnits._type) {
             throw UnitMismatchException("Cannot convert from " + sourceUnits.name() + " to " + name() + " because they have different types");
         }
+        if (sourceUnits.isUnknown() || isUnknown()) {
+            return value;
+        }
         return convertOneFromSI(sourceUnits.convertOneToSI(value));
     }
 
     double Unit::convertOneFromThis(double value, const Unit& destUnits) const {
         if (_type != destUnits._type) {
             throw UnitMismatchException("Cannot convert from " + name() + " to " + destUnits.name() + " because they have different types");
+        }
+        if (destUnits.isUnknown() || isUnknown()) {
+            return value;
         }
         return destUnits.convertOneFromSI(convertOneToSI(value));
     }
@@ -72,7 +83,8 @@ namespace lapis {
 
     bool Unit::isConsistent(const Unit& other) const {
         bool consistentType = _type == other._type || _type == UnitType::unknown || other._type == UnitType::unknown;
-        return consistentType && (isUnknown() || other.isUnknown() || std::abs(_convToSI - other._convToSI) < LAPIS_EPSILON);
+        double epsilon = 1e-10 * std::max(std::abs(_convToSI), std::abs(other._convToSI));
+        return consistentType && (isUnknown() || other.isUnknown() || std::abs(_convToSI - other._convToSI) < epsilon);
     }
 
 
@@ -81,12 +93,22 @@ namespace lapis {
     {
     }
 
-    UnitConverter::UnitConverter(const Unit& source, const Unit& dest)
-        : _conv(source.convertOneToSI(1.) / dest.convertOneToSI(1.))
+    UnitConverter::UnitConverter(
+        const Unit& source,
+        const Unit& dest
+    ) : _conv(1.)
     {
-        if (source._type != dest._type) {
-            throw UnitMismatchException("Cannot convert from " + source.name() + " to " + dest.name() + " because they have different types");
+        if (source.isUnknown() || dest.isUnknown()) {
+            return;
         }
+
+        if (source._type != dest._type) {
+            throw UnitMismatchException(
+                "Cannot convert between different unit types"
+            );
+        }
+
+        _conv = source._convToSI / dest._convToSI;
     }
 
     UnitConverter::UnitConverter(const std::optional<Unit>& source, const std::optional<Unit>& dest)
@@ -96,7 +118,7 @@ namespace lapis {
             if (source.value()._type != dest.value()._type) {
                 throw UnitMismatchException("Cannot convert from " + source.value().name() + " to " + dest.value().name() + " because they have different types");
             }
-            _conv = source.value().convertOneToSI(1.) / dest.value().convertOneToSI(1.);
+            *this = UnitConverter(source.value(), dest.value());
         }
     }
 

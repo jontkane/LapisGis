@@ -19,6 +19,8 @@
 #include<filesystem>
 #include<shared_mutex>
 #include<queue>
+#include<span>
+#include<atomic>
 
 //boost
 #include<boost/container_hash/hash.hpp>
@@ -61,9 +63,6 @@
 #include<geo_simpletags.h>
 #include<geo_normalize.h>
 #include<geo_tiffp.h>
-
-//xtl
-#include<xtl/xoptional_sequence.hpp>
 
 //whereami
 #include<whereami.h>

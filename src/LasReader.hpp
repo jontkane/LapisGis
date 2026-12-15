@@ -42,10 +42,9 @@ namespace lapis {
 		//Filters will be sorted by their priority member, hopefully resulting in checks which are fast to check and fail more often being checked first
 		void addFilter(const std::shared_ptr<LasFilter>& filter);
 
-		//This function will return up to n points in the LAS file
-		//It will never return more than n points, but it may return less
-		//This happens if fewer than n points remain in the file, or if any of the next n points fail to pass a filter
-		//The capacity of the returned vector may be as high as n but will never exceed it
+		//Returns up to n points that pass all filters.
+		//Continues reading until n accepted points have been accumulated or the file is exhausted.
+		//May consume more than n points from the underlying file.
 		LidarPointVector getPoints(size_t n);
 
 		void reset();

@@ -14,7 +14,7 @@ namespace lapis {
         OGRLayer* layer = shp->GetLayer(0);
 
         bool initFields = false;
-        resize(layer->GetFeatureCount());
+        auto count = layer->GetFeatureCount();
 
         size_t thisFeatureIndex = 0;
         for (const OGRFeatureUniquePtr& feature : layer) {
@@ -36,8 +36,12 @@ namespace lapis {
                         throw std::runtime_error("unimplemented field type when reading shapefile");
                     }
                 }
+                if (count > 0) {
+                    _reserve(static_cast<size_t>(count));
+                }
                 initFields = true;
             }
+            addRow();
             OGRGeometry* gdalGeometry = feature->GetGeometryRef();
             for (int i = 0; i < feature->GetFieldCount(); ++i) {
                 OGRFieldDefn* field = feature->GetFieldDefnRef(i);
@@ -66,6 +70,9 @@ namespace lapis {
 
     void AttributeTable::addStringField(const std::string& name, size_t width)
     {
+        if (fieldExists(name)) {
+            throw std::runtime_error("Field already exists: " + name);
+        }
         std::vector<Variant> values = std::vector<Variant>(_nrow, Variant(FixedWidthString()));
         Field newField{ FieldType::String, width, std::move(values) };
         _fields.emplace(name, std::move(newField));
@@ -73,6 +80,9 @@ namespace lapis {
     }
     void AttributeTable::addIntegerField(const std::string& name)
     {
+        if (fieldExists(name)) {
+            throw std::runtime_error("Field already exists: " + name);
+        }
         std::vector<Variant> values = std::vector<Variant>(_nrow, Variant((int64_t)0));
         Field newField{ FieldType::Integer, 0, std::move(values) };
         _fields.emplace(name, std::move(newField));
@@ -80,6 +90,9 @@ namespace lapis {
     }
     void AttributeTable::addRealField(const std::string& name)
     {
+        if (fieldExists(name)) {
+            throw std::runtime_error("Field already exists: " + name);
+        }
         std::vector<Variant> values = std::vector<Variant>(_nrow, Variant((double)0));
         Field newField{ FieldType::Real, 0, std::move(values) };
         _fields.emplace(name, std::move(newField));

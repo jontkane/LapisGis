@@ -24,7 +24,7 @@ namespace lapis {
 	LidarPointVector LasReader::getPoints(size_t n)
 	{
 		if (_currentPoint >= _nPoints) {
-			return LidarPointVector();
+			return LidarPointVector{ _crs };
 		}
 		size_t maxCount = std::min(n, _nPoints - _currentPoint);
 		LidarPointVector points{ _crs };
@@ -41,24 +41,17 @@ namespace lapis {
 				}
 			}
 
-			//These lines should do nothing if the las file is well-constructed.
-			//However, if it isn't well constructed, a point off in the middle of nowhere could cause a crash if you don't check for it
-			if (x() < xmin()) {
-				continue;
-			}
-			if (x() > xmax()) {
-				continue;
-			}
-			if (y() < ymin()) {
-				continue;
-			}
-			if (y() > ymax()) {
+			if (filtered) {
 				continue;
 			}
 
-			if (!filtered) {
-				points.emplace_back(x(), y(), z(), intensity(), returnNumber());
+			//These lines should do nothing if the las file is well-constructed.
+			//However, if it isn't well constructed, a point off in the middle of nowhere could cause a crash if you don't check for it
+			if (!(x() >= xmin() && x() <= xmax() && y() >= ymin() && y() <= ymax())) {
+				continue;
 			}
+
+			points.emplace_back(x(), y(), z(), intensity(), returnNumber());
 		}
 	
 		return points;
@@ -71,8 +64,8 @@ namespace lapis {
 
 	void LasReader::reset()
 	{
-		auto filters = std::move(_filters);
-        *this = LasReader(_filename);
-        _filters = std::move(filters);
+		LasReader replacement{ _filename };
+		replacement._filters = std::move(_filters);
+		*this = std::move(replacement);
 	}
 }

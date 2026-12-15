@@ -76,20 +76,22 @@ namespace lapis {
 		if (!wgd) {
 			throw InvalidRasterFileException("Unable to open " + filename + " as a raster");
 		}
-		Alignment a = Alignment(filename);
-		Extent snapE = a.alignExtent(e, snap);
-		snapE = cropExtent(snapE, a);
-		auto rc = a.rowColExtent(snapE, snap);
+		Alignment a{ filename };
+		auto rc = a.rowColExtent(e, snap);
+
+		if (rc.empty()) {
+			throw OutsideExtentException("No cells in requested extent");
+		}
 
 		_crs = a.crs();
-		_xmin = snapE.xmin();
-		_xmax = snapE.xmax();
-		_ymin = snapE.ymin();
-		_ymax = snapE.ymax();
 		_nrow = rc.maxrow - rc.minrow + 1;
 		_ncol = rc.maxcol - rc.mincol + 1;
 		_xres = a.xres();
 		_yres = a.yres();
+		_xmin = a.xmin() + rc.mincol * _xres;
+		_ymax = a.ymax() - rc.minrow * _yres;
+		_xmax = _xmin + _ncol * _xres;
+		_ymin = _ymax - _nrow * _yres;
 		checkValidAlignment();
 
 		band_t nBand = wgd->GetRasterCount();
@@ -180,11 +182,18 @@ namespace lapis {
 	template<typename T>
 	inline void MultiBandRaster<T>::writeRaster(const std::string& fileName, const std::string driver, const T navalue, GDALDataType gdt)
 	{
-		if (gdt == GDT_Unknown) {
-			gdt = _bands.front().GDT();
+		if (_bands.empty()) {
+			throw InvalidRasterFileException("Cannot write a raster with no bands");
+		}
+
+		if (Raster<T>::GDT() == GDT_Unknown) {
+			throw InvalidRasterFileException("Unsupported raster value type");
 		}
 		gdalAllRegisterThreadSafe();
 		GDALDriver* d = GetGDALDriverManager()->GetDriverByName(driver.c_str());
+		if (!d) {
+			throw InvalidRasterFileException("Unknown GDAL driver: " + driver);
+		}
 		UniqueGdalDataset ugd = makeUniqueGdalDataset(d->Create(fileName.c_str(), ncol(), nrow(), nBands(), gdt, nullptr));
 		if (!ugd) {
 			throw InvalidRasterFileException("Unable to open " + fileName + " as a raster");
@@ -203,7 +212,7 @@ namespace lapis {
 		for (band_t band = 0; band < nBands(); ++band) {
 			auto thisBand = ugd->GetRasterBand(band+1);
 			thisBand->SetNoDataValue((double)navalue);
-			CPLErr err = thisBand->RasterIO(GF_Write, 0, 0, _ncol, _nrow, _bands[band]._data.value().data(), _ncol, _nrow, gdt, 0, 0);
+			CPLErr err = thisBand->RasterIO(GF_Write, 0, 0, _ncol, _nrow, _bands[band]._data.value().data(), _ncol, _nrow, Raster<T>::GDT(), 0, 0);
 			if (err > CE_Warning) {
 				throw std::runtime_error("Error writing raster data to " + fileName);
             }

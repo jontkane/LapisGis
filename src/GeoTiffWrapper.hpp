@@ -30,12 +30,17 @@ namespace lapis {
 	class tiffWrapper {
 	public:
 		ST_TIFF* ptr;
-		tiffWrapper() : ptr(ST_Create()) {}
+		tiffWrapper() : ptr(ST_Create()) {
+			if (!ptr) {
+				throw std::bad_alloc();
+			}
+		}
 		~tiffWrapper() {
 			ST_Destroy(ptr);
 		}
 
 		tiffWrapper(const tiffWrapper& other) = delete;
+        tiffWrapper& operator=(const tiffWrapper& other) = delete;
 	};
 
 	class gtifWrapper {
@@ -49,6 +54,7 @@ namespace lapis {
 		}
 
 		gtifWrapper(const gtifWrapper& other) = delete;
+        gtifWrapper& operator=(const gtifWrapper& other) = delete;
 	};
 
 }

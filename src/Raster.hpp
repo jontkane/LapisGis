@@ -6,6 +6,7 @@
 #include"Alignment.hpp"
 #include"Vector.hpp"
 #include"dtm.hpp"
+#include"RasterData.hpp"
 
 namespace lapis {
 
@@ -15,9 +16,6 @@ namespace lapis {
 
 	template<class T>
 	class MultiBandRaster;
-
-	template<class T>
-	using RastData = xtl::xoptional_vector<T>;
 
 	template<class T>
 	class Raster : public Alignment {
@@ -30,7 +28,7 @@ namespace lapis {
 
 		//creates a raster from the given alignment, and fills it with missing values
 		explicit Raster(const Alignment& a) : Alignment(a) {
-			_data.resize(ncell());
+            _data = RasterData<T>(ncell());
 		}
 
 		//Constructs a raster from a GDAL-readable file.
@@ -38,6 +36,14 @@ namespace lapis {
 
 		//Constructs a raster from a GDAL-readable file, while only reading data that falls within the specified extent
 		Raster(const std::string& filename, const Extent& e, SnapType snap, const int band = 1);
+
+		//Constructs a raster from a GDAL-readable file. The CRS of the file is ignored, and the resulting object has the provided CRS.
+		Raster(const std::string& filename, const CoordRef& crs, const int band = 1);
+
+        //Constructs a raster from a GDAL-readable file, while only reading data that falls within the specified extent.
+		//The CRS of the file is ignored, and the resulting object has the provided CRS.
+		//The extent must have the same crs as the provided crs.
+        Raster(const std::string& filename, const CoordRef& crs, const Extent& e, SnapType snap, const int band = 1);
 
 		//disallow copy and move constructors from rasters with different templates. This will call the Raster(const Alignment& a) signature, which is very confusing
 		//by deleting them, that just won't even compile--do an explicit cast to Alignment if you want that behavior
@@ -56,6 +62,9 @@ namespace lapis {
 		}
 		Raster<T>& operator=(const Raster<T>& r) = default;
 		Raster<T>& operator=(Raster<T>&& r) noexcept {
+            if (this == &r) {
+                return *this;
+            }
 			_data = std::move(r._data);
 			_crs = std::move(r._crs);
 			_xmin = r._xmin; r._xmin = 0;
@@ -125,9 +134,9 @@ namespace lapis {
 		//near uses nearest neighbor, and bilinear does a bilinear interpolation of the four nearest points
 		//bilinear extraction will do its best as long as one of the four points has data, but will return nodata if the point is entirely outside of the extent
 		//The interpolation is done using the math of the T type, so bilinear interpolations of integral types may produce unintuitive results
-		xtl::xoptional<T> extract(const coord_t x, const coord_t y, const ExtractMethod method) const {
-			if (!contains(x, y)) {
-				return xtl::missing<T>();
+		std::optional<T> extract(const coord_t x, const coord_t y, const ExtractMethod method) const {
+			if (ncell() == 0 || !contains(x, y)) {
+				return std::nullopt;
 			}
 			if (method == ExtractMethod::near) {
 				//we just checked the bounds a few lines up so unsafe is okay
@@ -149,8 +158,8 @@ namespace lapis {
 				auto ur = extract(xToRight, yAbove, ExtractMethod::near);
 
 				auto linearInterp = [](const coord_t lowcoord, const coord_t highcoord, const coord_t thiscoord,
-					const xtl::xoptional<T> lowvalue, const xtl::xoptional<T> highvalue)
-					->xtl::xoptional<T> {
+					const std::optional<T> lowvalue, const std::optional<T> highvalue)
+					->std::optional<T> {
 
 					coord_t interp;
 					if (lowvalue.has_value() && highvalue.has_value()) {
@@ -163,17 +172,17 @@ namespace lapis {
 						interp = (coord_t)highvalue.value();
 					}
 					else {
-						return xtl::missing<T>();
+						return std::nullopt;
 					}
-					return xtl::xoptional<T>(static_cast<T>(interp));
+					return std::optional<T>(static_cast<T>(interp));
 				};
 
 				//linear interp between 
-				xtl::xoptional<T> directBelow = linearInterp(xToLeft, xToRight, x, ll, lr);
-				xtl::xoptional<T> directAbove = linearInterp(xToLeft, xToRight, x, ul, ur);
+				std::optional<T> directBelow = linearInterp(xToLeft, xToRight, x, ll, lr);
+				std::optional<T> directAbove = linearInterp(xToLeft, xToRight, x, ul, ur);
 				return linearInterp(yBelow, yAbove, y, directBelow, directAbove);
 			}
-			return xtl::missing<T>(); //shouldn't ever happen but makes the compiler happy
+			return std::nullopt; //shouldn't ever happen but makes the compiler happy
 		}
 
 		//Writes the Raster object to the harddrive. Missing values will be replaced by naValue. It's up to the user to make sure the driver and the file extension correspond.
@@ -219,6 +228,9 @@ namespace lapis {
 		auto end() { return _data.end(); }
 		auto begin() const { return _data.begin(); }
 		auto end() const { return _data.end(); }
+
+        RasterData<T>& data() { return _data; }
+        const RasterData<T>& data() const { return _data; }
 
 		void maskByVector(const VectorDataset<Polygon>& vect) {
 			_maskByVector<Polygon>(vect);
@@ -271,7 +283,7 @@ namespace lapis {
                 use = &copy;
 			}
             Extent polyExt = use->boundingBox();
-			for (cell_t cell : CellIterator(*this)) {
+			for (cell_t cell : CellIterator(*this, polyExt, SnapType::out)) {
                 auto v = atCellUnsafe(cell);
 				if (!v.has_value()) {
 					continue;
@@ -296,7 +308,7 @@ namespace lapis {
                 use = &copy;
 			}
             Extent multiPolyExt = use->boundingBox();
-			for (cell_t cell : CellIterator(*this)) {
+			for (cell_t cell : CellIterator(*this, multiPolyExt, SnapType::out)) {
 				auto v = atCellUnsafe(cell);
 				if (!v.has_value()) {
 					continue;
@@ -314,7 +326,7 @@ namespace lapis {
         }
 
 	private:
-		mutable RastData<T> _data;
+		mutable RasterData<T> _data;
 
 		static GDALDataType GDT() {
 			if (std::is_same<T, double>::value) {
@@ -341,6 +353,17 @@ namespace lapis {
 			if (std::is_same<T, std::uint64_t>::value) {
 				return GDT_UInt64;
 			}
+			if constexpr (std::is_same_v<T, std::uint8_t>) {
+				return GDT_Byte;
+			}
+			if constexpr (std::is_same_v<T, std::int8_t>) {
+				return GDT_Int8;
+			}
+			if constexpr (std::is_same_v<T, char>) {
+				return std::is_signed_v<char>
+					? GDT_Int8
+					: GDT_Byte;
+			}
 			return GDT_Unknown;
 		}
 
@@ -348,6 +371,100 @@ namespace lapis {
 		void _maskByVector(const VectorDataset<GEOMETRY>& vect);
 
 		void _readDtmData(const std::string& file, const DtmHeader& dtm, rowcol_t startRow, rowcol_t startCol);
+
+		void _readGdalBand(
+			GDALRasterBand* band,
+			rowcol_t startRow,
+			rowcol_t startCol
+		) {
+			if (!band) {
+				throw InvalidRasterFileException(
+					"Unable to access raster band"
+				);
+			}
+
+			if (GDT() == GDT_Unknown) {
+				throw InvalidRasterFileException(
+					"Unsupported raster storage type"
+				);
+			}
+
+			if (ncell() == 0) {
+				return;
+			}
+
+			CPLErr err = band->RasterIO(
+				GF_Read,
+				startCol, startRow,
+				ncol(), nrow(),
+				_data.value().data(),
+				ncol(), nrow(),
+				GDT(), 0, 0
+			);
+
+			if (err > CE_Warning) {
+				throw InvalidRasterFileException(
+					"Error reading raster data"
+				);
+			}
+
+			bool allValid = (band->GetMaskFlags() & GMF_ALL_VALID) != 0;
+
+			if (allValid) {
+				for (cell_t cell = 0; cell < ncell(); ++cell) {
+					bool valid = true;
+
+					if constexpr (std::is_floating_point_v<T>) {
+						valid = !std::isnan(_data.value()[cell]);
+					}
+
+					_data[cell].has_value() = valid;
+				}
+
+				return;
+			}
+
+			GDALRasterBand* mask = band->GetMaskBand();
+
+			if (!mask) {
+				throw InvalidRasterFileException(
+					"Unable to access raster validity mask"
+				);
+			}
+
+			std::vector<std::uint8_t> maskRow(ncol());
+
+			for (rowcol_t row = 0; row < nrow(); ++row) {
+				err = mask->RasterIO(
+					GF_Read,
+					startCol, startRow + row,
+					ncol(), 1,
+					maskRow.data(),
+					ncol(), 1,
+					GDT_Byte, 0, 0
+				);
+
+				if (err > CE_Warning) {
+					throw InvalidRasterFileException(
+						"Error reading raster validity mask"
+					);
+				}
+
+				cell_t firstCell = cellFromRowColUnsafe(row, 0);
+
+				for (rowcol_t col = 0; col < ncol(); ++col) {
+					cell_t cell = firstCell + col;
+
+					bool valid = maskRow[col] != 0;
+
+					if constexpr (std::is_floating_point_v<T>) {
+						valid = valid && !std::isnan(_data.value()[cell]);
+					}
+
+					_data[cell].has_value() = valid;
+				}
+			}
+		}
 	};
 
 	template<class T>
@@ -375,65 +492,65 @@ namespace lapis {
 
 	//Like the crop and extend functions for Alignment, but also copies in the data from the given raster to the corresponding x/y locations in the new raster
 	template<class T>
-	inline Raster<T> cropRaster(const Raster<T>& r, const Extent& e, const SnapType snap) {
-		if (!r.crs().isConsistentHoriz(e.crs())) {
-			throw CRSMismatchException("CRS mismatch in cropRaster");
-		}
-		Extent snapE = r.alignExtent(e, snap);
-		Alignment a = cropAlignment((Alignment)r, snapE, snap);
-		if (snapE == (Extent)r) {
+	inline Raster<T> cropRaster(
+		const Raster<T>& r,
+		const Extent& e,
+		const SnapType snap
+	) {
+		Alignment a = cropAlignment(r, e, snap);
+
+		if (a.isSameAlignment(r)) {
 			return r;
 		}
-		Raster<T> out = Raster<T>(a);
-		auto rc = r.rowColExtent(snapE, snap);
 
-		for (rowcol_t row = 0; row < out.nrow(); ++row) {
-			for (rowcol_t col = 0; col < out.ncol(); ++col) {
-				auto vout = out.atRCUnsafe(row, col);
-				auto vr = r.atRCUnsafe(row + rc.minrow, col + rc.mincol);
-				vout.value() = vr.value();
-				vout.has_value() = vr.has_value();
-			}
+		Raster<T> out{ a };
+
+		cell_t outCell = 0;
+
+		for (cell_t inCell : CellIterator(r, a, SnapType::near)) {
+
+			auto src = r.atCellUnsafe(inCell);
+			auto dst = out.atCellUnsafe(outCell);
+
+			dst.value() = src.value();
+			dst.has_value() = src.has_value();
+
+			++outCell;
 		}
+
 		return out;
 	}
 
 	template<class T>
-	inline Raster<T> extendRaster(const Raster<T>& r, const Extent& e, const SnapType snap) {
-		if (!r.crs().isConsistentHoriz(e.crs())) {
-			throw CRSMismatchException("CRS mismatch in extendRaster");
-		}
-		Extent snapE = r.alignExtent(e, snap);
-		Alignment a = extendAlignment((Alignment)r, snapE, snap);
-		if (snapE == (Extent)r) {
+	inline Raster<T> extendRaster(
+		const Raster<T>& r,
+		const Extent& e,
+		const SnapType snap
+	) {
+
+		Alignment a = extendAlignment(r, e, snap);
+
+		if (a.isSameAlignment(r)) {
 			return r;
 		}
-		Raster<T> out = Raster<T>(a);
 
-		rowcol_t precols = 0, postcols = 0, prerows = 0, postrows = 0;
-		if (snapE.xmin() < r.xmin()) {
-			precols = (rowcol_t)round((r.xmin() - snapE.xmin()) / r.xres());
+		Raster<T> out{ a };
+
+		cell_t inCell = 0;
+
+		for (cell_t outCell : CellIterator(out, r, SnapType::near)) {
+
+			auto src = r.atCellUnsafe(inCell);
+			auto dst = out.atCellUnsafe(outCell);
+
+			dst.value() = src.value();
+			dst.has_value() = src.has_value();
+
+			++inCell;
 		}
-		if (snapE.xmax() > r.xmax()) {
-			postcols = (rowcol_t)round((snapE.xmax() - r.xmax()) / r.xres());
-		}
-		if (snapE.ymin() < r.ymin()) {
-			postrows = (rowcol_t)round((r.ymin() - snapE.ymin()) / r.yres());
-		}
-		if (snapE.ymax() > r.ymax()) {
-			prerows = (rowcol_t)round((snapE.ymax() - r.ymax()) / r.yres());
-		}
-		for (rowcol_t row = 0; row < out.nrow(); ++row) {
-			for (rowcol_t col = 0; col < out.ncol(); ++col) {
-				if (row < prerows || col < precols || row >= r.nrow() + prerows || col >= r.ncol() + precols) {
-					continue; //the default fill for a raster constructed from an alignment is NA, so no need to modify the value
-				}
-				auto outv = out.atRCUnsafe(row, col);
-				auto rv = r.atRCUnsafe(row - prerows, col - precols);
-				outv.value() = rv.value();
-				outv.has_value() = rv.has_value();
-			}
-		}
+
+		assert(inCell == r.ncell());
+
 		return out;
 	}
 
@@ -474,9 +591,7 @@ namespace lapis {
 		const CoordTransform& transform = CoordTransformFactory::getTransform(a.crs(), in.crs());
 		for (cell_t cell = 0; cell < out.ncell(); ++cell) {
 			CoordXY xy = transform.transformSingleXY(out.xFromCellUnsafe(cell), out.yFromCellUnsafe(cell));
-			auto v = in.extract(xy.x, xy.y, method);
-			out[cell].has_value() = v.has_value();
-			out[cell].value() = v.value();
+            out[cell] = in.extract(xy.x, xy.y, method);
 		}
 		return out;
 	}
@@ -484,7 +599,9 @@ namespace lapis {
 	template<class T>
 	Raster<T> transformRaster(const Raster<T>& in, const CoordRef& crs, ExtractMethod method) {
 		if (crs.isConsistentHoriz(in.crs())) {
-			return in;
+            Raster<T> copy{ in };
+			copy.defineCRS(crs);
+			return copy;
 		}
 		return resampleRaster(in, transformAlignment(in, crs), method);
 	}
@@ -759,7 +876,7 @@ namespace lapis {
 	template<class T>
 	Raster<T>::Raster(const std::string& filename, const int band) {
         namespace fs = std::filesystem;
-		if (fs::path(filename).extension() != ".dtm") { //GDAL path
+		if (!isDtmFile(filename)) { //GDAL path
 			UniqueGdalDataset wgd = rasterGDALWrapper(filename);
 			if (!wgd) {
 				throw InvalidRasterFileException("Unable to open " + filename + " as a raster");
@@ -767,24 +884,9 @@ namespace lapis {
 			alignmentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
 			checkValidAlignment();
 
-			_data.resize(ncell());
+			_data = RasterData<T>(ncell());
 
-			GDALRasterBand* rBand = wgd->GetRasterBand(band);
-            if (!rBand) {
-                throw InvalidRasterFileException("Unable to open band " + std::to_string(band) + " in " + filename);
-            }
-			double naValue = rBand->GetNoDataValue();
-			CPLErr err = rBand->RasterIO(GF_Read, 0, 0, _ncol, _nrow, _data.value().data(), _ncol, _nrow, GDT(), 0, 0);
-			if (err > CE_Warning) {
-				throw InvalidRasterFileException("Error reading raster data from " + filename);
-			}
-
-			for (cell_t cell = 0; cell < ncell(); ++cell) {
-				double asDouble = (double)_data.value()[cell];
-				if (asDouble != naValue && !(naValue < -2000000 && asDouble < -2000000) && !std::isnan(asDouble)) {
-					_data.has_value()[cell] = true;
-				}
-			}
+			_readGdalBand(wgd->GetRasterBand(band), 0, 0);
 		}
         else { //DTM path
 			if (band != 1)
@@ -793,7 +895,7 @@ namespace lapis {
 
             DtmHeader dtm = DtmHeader::read(filename);
 			_alignmentInitFromDtmHeader(dtm);
-            _data.resize(ncell());
+            _data = RasterData<T>(ncell());
             _readDtmData(filename, dtm, 0, 0);
 		}
 	}
@@ -805,25 +907,34 @@ namespace lapis {
 		SnapType snap,
 		const int band)
 	{
-		Alignment a = Alignment(filename);
-		Extent snapE = a.alignExtent(e, snap);
-		snapE = cropExtent(snapE, a);
-		auto rc = a.rowColExtent(snapE, snap);
+		Alignment a(filename);
 
-		_crs = a.crs();
-		_xmin = snapE.xmin();
-		_xmax = snapE.xmax();
-		_ymin = snapE.ymin();
-		_ymax = snapE.ymax();
+		auto rc = a.rowColExtent(e, snap);
+
+		if (rc.empty()) {
+			throw OutsideExtentException(
+				"No cells in requested raster extent"
+			);
+		}
+
 		_nrow = rc.maxrow - rc.minrow + 1;
 		_ncol = rc.maxcol - rc.mincol + 1;
+
 		_xres = a.xres();
 		_yres = a.yres();
+		_crs = a.crs();
+
+		_xmin = a.xmin() + rc.mincol * _xres;
+		_ymax = a.ymax() - rc.minrow * _yres;
+
+		_xmax = _xmin + _ncol * _xres;
+		_ymin = _ymax - _nrow * _yres;
+
 		checkValidAlignment();
 
-		_data.resize(ncell());
+		_data = RasterData<T>(ncell());
 
-		if (std::filesystem::path(filename).extension() == ".dtm") { //DTM path
+		if (isDtmFile(filename)) { //DTM path
 			if (band != 1)
 				throw InvalidRasterFileException(
 					"DTM files contain only one raster band");
@@ -844,35 +955,42 @@ namespace lapis {
 					"Unable to open " + filename + " as a raster");
 			}
 
-			GDALRasterBand* rBand = wgd->GetRasterBand(band);
-			T naValue = (T)(rBand->GetNoDataValue());
-
-			CPLErr err = rBand->RasterIO(
-				GF_Read,
-				rc.mincol, rc.minrow,
-				_ncol, _nrow,
-				_data.value().data(),
-				_ncol, _nrow,
-				GDT(), 0, 0
+			_readGdalBand(
+				wgd->GetRasterBand(band),
+				rc.minrow,
+				rc.mincol
 			);
-
-			if (err > CE_Warning) {
-				throw InvalidRasterFileException(
-					"Error reading raster data from " + filename);
-			}
-
-			for (cell_t cell = 0; cell < ncell(); ++cell) {
-				double asDouble = _data.value()[cell];
-
-				if (asDouble != naValue &&
-					!(naValue < -2000000 && asDouble < -2000000) &&
-					!std::isnan(asDouble))
-				{
-					_data.has_value()[cell] = true;
-				}
-			}
 		}
 	}
+
+	template<class T>
+	Raster<T>::Raster(
+		const std::string& filename,
+		const CoordRef& crs,
+		const int band
+	)
+		: Raster(filename, band)
+	{
+		defineCRS(crs);
+	}
+
+	template<class T>
+	Raster<T>::Raster(
+        const std::string& filename,
+		const CoordRef& crs,
+        const Extent& e,
+        SnapType snap,
+        const int band
+    )
+    {
+        if (!crs.isConsistentHoriz(e.crs())) {
+            throw CRSMismatchException("CRS mismatch in Raster constructor");
+        }
+		//this is a bit of a hack. Creating a new Extent with no CRS information means it can be compared against any raster
+        Extent noCrs = Extent(e.xmin(), e.xmax(), e.ymin(), e.ymax());
+		*this = Raster<T>(filename, noCrs, snap, band);
+        defineCRS(crs);
+    }
 
 	template<class T>
 	void Raster<T>::writeRaster(const std::string& file, const std::string driver, std::optional<T> navalue, GDALDataType dataType) const {
@@ -903,15 +1021,36 @@ namespace lapis {
 			throw InvalidRasterFileException("Unable to open " + file + " as a raster");
 		}
 		std::array<double, 6> gt = { _xmin, _xres,0,_ymax,0,-(_yres) };
-		wgd->SetGeoTransform(gt.data());
-		wgd->SetProjection(_crs.getCompleteWKT().c_str());
+
+		if (wgd->SetGeoTransform(gt.data()) != CE_None) {
+			throw InvalidRasterFileException(
+				"Unable to set raster geotransform"
+			);
+		}
+		if (wgd->SetProjection(_crs.getCompleteWKT().c_str()) != CE_None) {
+			throw InvalidRasterFileException(
+				"Unable to set raster projection"
+			);
+		}
+
+		auto band = wgd->GetRasterBand(1);
+		if (!band) {
+			throw InvalidRasterFileException(
+				"Unable to access output raster band"
+			);
+		}
+		if (band->SetNoDataValue(static_cast<double>(*navalue)) != CE_None) {
+			throw InvalidRasterFileException(
+				"Unable to set raster NoData value"
+			);
+		}
+
 		for (cell_t cell = 0; cell < ncell(); ++cell) {
 			if (!_data[cell].has_value()) {
 				_data[cell].value() = *navalue;
 			}
 		}
-		auto band = wgd->GetRasterBand(1);
-		band->SetNoDataValue((double)*navalue);
+
 		CPLErr err = band->RasterIO(GF_Write, 0, 0, _ncol, _nrow, _data.value().data(), _ncol, _nrow, GDT(), 0, 0);
 		if (err > CE_Warning) {
 			throw InvalidRasterFileException("Error writing raster data to " + file);
@@ -920,67 +1059,101 @@ namespace lapis {
 
 	template<class T>
 	template<typename VALUECOMBINER>
-	void Raster<T>::overlay(const Raster<T>& other, const VALUECOMBINER& combiner) {
+	void Raster<T>::overlay(
+		const Raster<T>& other,
+		const VALUECOMBINER& combiner
+	) {
 		if (!consistentAlignment(other)) {
-			throw AlignmentMismatchException{ "Alignment mismatch in overlay" };
-		}
-		if (!overlaps(other)) {
-			return;
+			throw AlignmentMismatchException{
+				"Alignment mismatch in overlay"
+			};
 		}
 
-		RowColExtent rcExt = rowColExtent(other, SnapType::near); //snap type shouldn't matter with consistent alignments, but 'near' will correct for floating point issues
+		const auto rowOffset = static_cast<rowcol_t>(std::round((other.ymax() - ymax()) / yres()));
 
-		for (rowcol_t row = rcExt.minrow; row <= rcExt.maxrow; ++row) {
-			for (rowcol_t col = rcExt.mincol; col <= rcExt.maxcol; ++col) {
-				const auto otherValue = other.atRCUnsafe(row - rcExt.minrow, col - rcExt.mincol);
-				auto thisValue = atRCUnsafe(row, col);
-				if (!otherValue.has_value()) {
-					continue;
-				}
-				if (!thisValue.has_value()) {
-					thisValue.has_value() = true;
-					thisValue.value() = otherValue.value();
-					continue;
-				}
-				thisValue.value() = combiner(thisValue.value(), otherValue.value());
+		const auto colOffset = static_cast<rowcol_t>(std::round((xmin() - other.xmin()) / xres()));
+
+		for (cell_t cell : CellIterator(*this, other, SnapType::near)) {
+
+			rowcol_t otherRow = rowFromCellUnsafe(cell) + rowOffset;
+			rowcol_t otherCol =	colFromCellUnsafe(cell) + colOffset;
+            auto otherValue = other.atRCUnsafe(otherRow, otherCol);
+
+			if (!otherValue.has_value()) {
+				continue;
+			}
+
+			auto thisValue = atCellUnsafe(cell);
+
+			if (!thisValue.has_value()) {
+				thisValue.value() = otherValue.value();
+				thisValue.has_value() = true;
+			}
+			else {
+				thisValue.value() = combiner(
+					thisValue.value(),
+					otherValue.value()
+				);
 			}
 		}
 	}
 
 	template<class T>
-	void Raster<T>::overlayInside(const Raster<T>& other) {
+	void Raster<T>::overlayInside(
+		const Raster<T>& other
+	) {
 		if (!consistentAlignment(other)) {
-			throw AlignmentMismatchException("Alignment mismatch in overlayInside");
-		}
-		if (!overlaps(other)) {
-			return;
+			throw AlignmentMismatchException(
+				"Alignment mismatch in overlayInside"
+			);
 		}
 
-		RowColExtent rcExt = rowColExtent(other, SnapType::near); //snap type doesn't matter with consistent alignments, but 'near' will correct for floating point issues
-
-		auto distFromEdge = [](const Alignment& a, rowcol_t row, rowcol_t col) {
-			rowcol_t dist = std::min(col, row);
-			dist = std::min(dist, a.ncol() - 1 - col);
-			dist = std::min(dist, a.nrow() - 1 - row);
-			return dist;
+		auto distFromEdge = [](
+			const Alignment& a,
+			rowcol_t row,
+			rowcol_t col
+			) {
+				return std::min({
+					row,
+					col,
+					a.nrow() - 1 - row,
+					a.ncol() - 1 - col
+					});
 			};
 
-		for (rowcol_t row = rcExt.minrow; row <= rcExt.maxrow; ++row) {
-			for (rowcol_t col = rcExt.mincol; col <= rcExt.maxcol; ++col) {
-				const auto otherValue = other.atRCUnsafe(row - rcExt.minrow, col - rcExt.mincol);
-				auto thisValue = atRCUnsafe(row, col);
-				if (!otherValue.has_value()) {
-					continue;
-				}
-				if (!thisValue.has_value()) {
-					thisValue.has_value() = true;
-					thisValue.value() = otherValue.value();
-					continue;
-				}
+		const auto rowOffset = static_cast<rowcol_t>(std::round((other.ymax() - ymax()) / yres()));
+		const auto colOffset = static_cast<rowcol_t>(std::round((xmin() - other.xmin()) / xres()));
 
-				rowcol_t thisDistFromEdge = distFromEdge(*this, row, col);
-				rowcol_t otherDistFromEdge = distFromEdge(other, row - rcExt.minrow, col - rcExt.mincol);
-				thisValue.value() = thisDistFromEdge <= otherDistFromEdge ? otherValue.value() : thisValue.value();
+		for (cell_t cell :	CellIterator(*this, other, SnapType::near)) {
+
+			rowcol_t otherRow = rowFromCellUnsafe(cell) + rowOffset;
+			rowcol_t otherCol = colFromCellUnsafe(cell) + colOffset;
+			auto otherValue = other.atRCUnsafe(otherRow, otherCol);
+
+			if (!otherValue.has_value()) {
+				continue;
+			}
+
+			auto thisValue = atCellUnsafe(cell);
+
+			if (!thisValue.has_value()) {
+				thisValue.value() = otherValue.value();
+				thisValue.has_value() = true;
+				continue;
+			}
+
+			rowcol_t thisDist = distFromEdge(
+				*this,
+				rowFromCellUnsafe(cell),
+				colFromCellUnsafe(cell)
+			);
+
+			rowcol_t otherDist = distFromEdge(
+				other, otherRow, otherCol
+			);
+
+			if (thisDist <= otherDist) {
+				thisValue.value() = otherValue.value();
 			}
 		}
 	}
@@ -988,7 +1161,7 @@ namespace lapis {
 	template<class T>
 	bool Raster<T>::hasAnyValue() const {
 		for (cell_t cell = 0; cell < ncell(); ++cell) {
-			if (atCellUnsafe(cell).has_value()) {
+			if (_data[cell].has_value()) {
 				return true;
 			}
 		}
@@ -1099,6 +1272,10 @@ namespace lapis {
 			throw CRSMismatchException("CRS mismatch in maskByVector");
 		}
 
+		if (ncell() == 0) {
+			return;
+		}
+
 		//step one is to find all cells which the edges of the polygons pass through
 		std::unordered_set<cell_t> cellsOnEdge;
 
@@ -1118,17 +1295,10 @@ namespace lapis {
 			if (y1 < ymin() && y2 < ymin()) return;
 			if (y1 > ymax() && y2 > ymax()) return;
 
-			//x = x1 + t * dx
-			//y = y1 + t * dy
-            coord_t dx = x2 - x1;
-            coord_t dy = y2 - y1;
-			coord_t xDirection = dx < 0 ? -1 : (dx > 0 ? 1 : 0);
-			coord_t yDirection = dy < 0 ? -1 : (dy > 0 ? 1 : 0);
-
 			//first, if either end of the line segment is outside the extent, we need the find the coordinates of the point where it enters/leaves
 			//this will replace the x1/y1 or x2/y2 values
 			//this helper function will update one of the two line segment ends to the point where it intersects the edge of the extent
-			auto updateEndOfSegment = [this](coord_t& thisX, coord_t& thisY, coord_t otherX, coord_t otherY) {
+			auto updateEndOfSegment = [this](coord_t& thisX, coord_t& thisY, coord_t otherX, coord_t otherY)->bool {
 
                 coord_t dx = otherX - thisX;
                 coord_t dy = otherY - thisY;
@@ -1165,17 +1335,33 @@ namespace lapis {
 						t = tForX;
 					}
 					else {
-						t = std::min(tForX, tForY);
+						t = std::max(tForX, tForY);
 					}
-					if (t < 0 || t > 1) {
-						return; // the segment never intersects the extent
+					if (t < 0 || t > 1 || !std::isfinite(t)) {
+						return false; // the segment never intersects the extent
 					}
                     thisX = thisX + t * dx;
                     thisY = thisY + t * dy;
+
+					if (thisX < xmin() - LAPIS_EPSILON || thisX > xmax() + LAPIS_EPSILON ||
+						thisY < ymin() - LAPIS_EPSILON || thisY > ymax() + LAPIS_EPSILON) {
+						return false;
+					}
+
+					//Correct minor floating point errors from calculating the intersection.
+					thisX = std::clamp(thisX, xmin(), xmax());
+					thisY = std::clamp(thisY, ymin(), ymax());
 				}
+				return true;
 				};
-            updateEndOfSegment(x1, y1, x2, y2);
-            updateEndOfSegment(x2, y2, x1, y1);
+            if (!updateEndOfSegment(x1, y1, x2, y2)) return;
+            if (!updateEndOfSegment(x2, y2, x1, y1)) return;
+			//x = x1 + t * dx
+			//y = y1 + t * dy
+			coord_t dx = x2 - x1;
+			coord_t dy = y2 - y1;
+			coord_t xDirection = dx < 0 ? -1 : (dx > 0 ? 1 : 0);
+			coord_t yDirection = dy < 0 ? -1 : (dy > 0 ? 1 : 0);
 
 			//the idea is to find which values of t correspond to the segment entering a new row or new column
 			//the lower value is earlier and is prefered
@@ -1286,13 +1472,11 @@ namespace lapis {
 			}
 
 			};
-		auto doOneRing = [&](const std::vector<CoordXY>& ring) {
-			for (int i = 0; i < ring.size() - 1; ++i) {
-				CoordXY begin = ring[i];
-                CoordXY end = ring[i + 1];
-				doOneLineSegment(begin, end);
-			}
-			};
+			auto doOneRing = [&](const std::vector<CoordXY>& ring) {
+				for (size_t i = 1; i < ring.size(); ++i) {
+					doOneLineSegment(ring[i - 1], ring[i]);
+				}
+				};
 		auto doOnePolygon = [&](const Polygon& poly) {
 			doOneRing(poly.getOuterRing());
 			for (int i = 0; i < poly.nInnerRings(); ++i) {
@@ -1352,7 +1536,7 @@ namespace lapis {
 		//the core idea is to do a full check on any cell in cellsOnEdge
 		//any cell not in cellsOnEdge, we copy whether it's inside or outside from the cells to the left and above, unless they're on the edge
 		//if both are on the edge (so we're in a corner), we have to do another manual check
-        //the theory here is that a region cannot flip from inside to outside or vice versa without crossing the egde of the vector
+        //the theory here is that a region cannot flip from inside to outside or vice versa without crossing the edge of the vector
 
 		//special-casing the upperleft cell
 		handleCell(0, isCellInVect(0));
@@ -1430,20 +1614,32 @@ namespace lapis {
 		}
 		const size_t columnSize = static_cast<size_t>(dtm.rows) * valueSize;
 
-		if (startRow > dtm.rows ||
-			startCol > dtm.cols ||
+		if (startRow < 0 || startCol < 0 ||
+			startRow > dtm.rows || startCol > dtm.cols ||
 			nrow() > dtm.rows - startRow ||
 			ncol() > dtm.cols - startCol)
 		{
 			throw std::runtime_error("DTM window outside raster bounds");
 		}
 	
-		auto convertToT = [&](const char* dataPtr) -> xtl::xoptional<T> {
-			auto convert = [&](auto value) -> xtl::xoptional<T> {
-				xtl::xoptional<T> result;
-				result.value() = static_cast<T>(value);
-				result.has_value() = value >= 0;
-				return result;
+		auto convertToT = [&](const char* dataPtr) -> std::optional<T> {
+			auto convert = [&](auto value) -> std::optional<T> {
+				if (!std::isfinite(value) || value < 0) {
+					return std::nullopt;
+				}
+
+				if constexpr (std::is_integral_v<T>) {
+					if (static_cast<long double>(value) >= std::ldexp(1.0L, std::numeric_limits<T>::digits)) {
+						throw InvalidRasterFileException("DTM sample exceeds destination type range");
+					}
+				}
+				else if constexpr (std::is_floating_point_v<T>) {
+					if (value > std::numeric_limits<T>::max()) {
+						throw InvalidRasterFileException("DTM sample exceeds destination type range");
+					}
+				}
+
+				return std::optional<T>(static_cast<T>(value));
 				};
 
 			switch (dtm.dataType) {
@@ -1472,26 +1668,26 @@ namespace lapis {
 			}
 			};
 
+		std::streamsize count = static_cast<std::streamsize>(nrow()) * valueSize;
+		std::vector<char> buffer(count);
+
 		for (rowcol_t col = startCol; col < startCol + ncol(); ++col) {
-			std::streampos start = 200; //header size
-			//DTM is col-major
+			std::streampos start = DtmHeader::headerSize;
 			start += col * columnSize;
-			//southern values are first, so the row needs to be flipped
+
 			rowcol_t flippedRowStart = dtm.rows - startRow - nrow();
-            start += flippedRowStart * valueSize;
+			start += flippedRowStart * valueSize;
 
-            in.seekg(start);
+			if (!in.seekg(start) || !in.read(buffer.data(), count)) {
+				throw InvalidRasterFileException("Unable to read DTM raster data: " + file);
+			}
 
-			std::streamsize count = nrow() * valueSize;
-
-            std::vector<char> buffer(count);
-            in.read(buffer.data(), count);
-            for (rowcol_t row = 0; row < nrow(); ++row) {
+			for (rowcol_t row = 0; row < nrow(); ++row) {
 				const char* dataPtr = buffer.data() + (nrow() - 1 - row) * valueSize;
-                xtl::xoptional<T> value = convertToT(dataPtr);
-                cell_t cell = cellFromRowColUnsafe(row, col - startCol);
-                _data[cell] = value;
-            }
+				std::optional<T> value = convertToT(dataPtr);
+				cell_t cell = cellFromRowColUnsafe(row, col - startCol);
+				_data[cell] = value;
+			}
 		}
 	}
 	

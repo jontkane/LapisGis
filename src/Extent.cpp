@@ -1,290 +1,352 @@
 #include"gis_pch.hpp"
 #include"GisExceptions.hpp"
 #include"Extent.hpp"
-#include"QuadExtent.hpp"
+#include"CoordTransform.hpp"
 
 namespace lapis {
-	Extent::Extent(const coord_t xmin, const coord_t xmax, const coord_t ymin, const coord_t ymax) : _xmin(xmin), _xmax(xmax), _ymin(ymin), _ymax(ymax) {
-		//checkValidExtent();
-	}
+    Extent::Extent(const coord_t xmin, const coord_t xmax, const coord_t ymin, const coord_t ymax) : _xmin(xmin), _xmax(xmax), _ymin(ymin), _ymax(ymax) {
+        checkValidExtent();
+    }
 
-	//A full definition of the extent, including crs information
+    //A full definition of the extent, including crs information
 
-	Extent::Extent(const coord_t xmin, const coord_t xmax, const coord_t ymin, const coord_t ymax, const CoordRef& crs) :
-		_xmin(xmin), _xmax(xmax), _ymin(ymin), _ymax(ymax), _crs(crs) {
-		checkValidExtent();
-	}
+    Extent::Extent(const coord_t xmin, const coord_t xmax, const coord_t ymin, const coord_t ymax, const CoordRef& crs) :
+        _xmin(xmin), _xmax(xmax), _ymin(ymin), _ymax(ymax), _crs(crs) {
+        checkValidExtent();
+    }
 
-	Extent::Extent(const coord_t xmin, const coord_t xmax, const coord_t ymin, const coord_t ymax, CoordRef&& crs) :
-		_xmin(xmin), _xmax(xmax), _ymin(ymin), _ymax(ymax), _crs(std::move(crs)) {
-		checkValidExtent();
-	}
+    Extent::Extent(const coord_t xmin, const coord_t xmax, const coord_t ymin, const coord_t ymax, CoordRef&& crs) :
+        _xmin(xmin), _xmax(xmax), _ymin(ymin), _ymax(ymax), _crs(std::move(crs)) {
+        checkValidExtent();
+    }
 
-	//This function will, in order, attempt to read the file as a raster, a vector, and a las point cloud
-	//Extent and crs information will be read from the file if possible
+    //This function will, in order, attempt to read the file as a raster, a vector, and a las point cloud
+    //Extent and crs information will be read from the file if possible
 
-	Extent::Extent(const std::string& filename) {
+    Extent::Extent(const std::string& filename) {
 
-		bool init = false;
+        bool init = false;
 
-		std::string ext = filename.substr(filename.size() - 4, 4);
+        std::string ext =
+            std::filesystem::path(filename).extension().string();
 
-		if (ext == ".las" || ext == ".laz") {
-			LasIO las{ filename }; //This may throw an InvalidLasFileException, which I'm okay with because nobody is naming a valid raster or vector file .las
-			_setFromLasIO(las);
+        std::transform(
+            ext.begin(), ext.end(), ext.begin(),
+            [](unsigned char c) {
+                return std::tolower(c);
+            }
+        );
 
-			init = true;
-		}
+        if (ext == ".las" || ext == ".laz") {
+            LasIO las{ filename }; //This may throw an InvalidLasFileException, which I'm okay with because nobody is naming a valid raster or vector file .las
+            _setFromLasIO(las);
+
+            init = true;
+        }
         if (ext == ".dtm") {
-			DtmHeader dtm = DtmHeader::read(filename);
+            DtmHeader dtm = DtmHeader::read(filename);
             _extentInitFromDtmHeader(dtm);
             init = true;
         }
 
-		if (!init) {
-			UniqueGdalDataset wgd = rasterGDALWrapper(filename);
-			if (wgd) {
-				extentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
-				init = true;
-			}
-		}
+        if (!init) {
+            UniqueGdalDataset wgd = rasterGDALWrapper(filename);
+            if (wgd) {
+                extentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
+                init = true;
+            }
+        }
 
-		if (!init) {
-			UniqueGdalDataset wgd = vectorGDALWrapper(filename);
-			if (wgd) {
-				OGREnvelope envelope{};
-				auto layer = wgd->GetLayer(0);
-				if (!layer) {
-					throw InvalidVectorFileException("Unable to open " + filename + " as an extent");
+        if (!init) {
+            UniqueGdalDataset wgd = vectorGDALWrapper(filename);
+            if (wgd) {
+                OGREnvelope envelope{};
+                auto layer = wgd->GetLayer(0);
+                if (!layer) {
+                    throw InvalidVectorFileException("Unable to open " + filename + " as an extent");
                 }
-				auto errcode = layer->GetExtent(&envelope);
-				if (errcode != OGRERR_NONE) {
-					throw InvalidVectorFileException("Unable to open " + filename + " as an extent");
-				}
-				_xmin = envelope.MinX;
-				_xmax = envelope.MaxX;
-				_ymin = envelope.MinY;
-				_ymax = envelope.MaxY;
+                auto errcode = layer->GetExtent(&envelope);
+                if (errcode != OGRERR_NONE) {
+                    throw InvalidVectorFileException("Unable to open " + filename + " as an extent");
+                }
+                _xmin = envelope.MinX;
+                _xmax = envelope.MaxX;
+                _ymin = envelope.MinY;
+                _ymax = envelope.MaxY;
 
-				auto ogrspat = layer->GetSpatialRef();
-				UniqueGdalString wkt = exportToWktWrapper(*ogrspat);
-				_crs = CoordRef(std::string(wkt.get()));
+                auto ogrspat = layer->GetSpatialRef();
 
-				init = true;
-			}
-		}
-		if (!init) {
-			throw std::runtime_error(filename + " is not a valid GIS file");
-		}
-		checkValidExtent();
-	}
+                if (ogrspat) {
+                    UniqueGdalString wkt =
+                        exportToWktWrapper(*ogrspat);
 
-	Extent::Extent(const LasIO& las)
-	{
-		_setFromLasIO(las);
-	}
-	Extent::Extent(const DtmHeader& dtm) {
-		_extentInitFromDtmHeader(dtm);
-	}
+                    if (wkt.get()) {
+                        _crs = CoordRef(std::string(wkt.get()));
+                    }
+                }
 
-	//return the internal objects
+                init = true;
+            }
+        }
+        if (!init) {
+            throw std::runtime_error(filename + " is not a valid GIS file");
+        }
+        checkValidExtent();
+    }
 
-	const CoordRef& Extent::crs() const {
-		return _crs;
-	}
+    Extent::Extent(const LasIO& las)
+    {
+        _setFromLasIO(las);
+    }
+    Extent::Extent(const DtmHeader& dtm) {
+        _extentInitFromDtmHeader(dtm);
+    }
 
-	coord_t Extent::xmin() const {
-		return _xmin;
-	}
+    //return the internal objects
 
-	coord_t Extent::xmax() const {
-		return _xmax;
-	}
+    const CoordRef& Extent::crs() const {
+        return _crs;
+    }
 
-	coord_t Extent::ymin() const {
-		return _ymin;
-	}
+    coord_t Extent::xmin() const {
+        return _xmin;
+    }
 
-	coord_t Extent::ymax() const {
-		return _ymax;
-	}
+    coord_t Extent::xmax() const {
+        return _xmax;
+    }
 
-	//returns true if this extent has an overlap with non-zero area with the other extent
-	bool Extent::overlaps(const Extent& e) const {
-		if (!_crs.isConsistentHoriz(e.crs())) {
-			throw CRSMismatchException("CRS mismatch in overlaps");
-		}
-		return overlapsUnsafe(e);
-	}
+    coord_t Extent::ymin() const {
+        return _ymin;
+    }
 
-	bool Extent::overlapsUnsafe(const Extent& e) const {
-		//the 'left' extent is the one with the lower xmin
-		coord_t rightxmin = std::max(_xmin, e._xmin);
-		coord_t leftxmax = _xmin <= e._xmin ? _xmax : e._xmax;
-		bool xoverlap = leftxmax > rightxmin;
-		//the 'bottom' extent is the one with the lower ymin
-		coord_t topymin = std::max(_ymin, e._ymin);
-		coord_t bottymax = _ymin <= e._ymin ? _ymax : e._ymax;
-		bool yoverlap = bottymax > topymin;
-		return xoverlap && yoverlap;
-	}
+    coord_t Extent::ymax() const {
+        return _ymax;
+    }
 
-	//returns true if the extents touch at all, even at a single point
+    //returns true if this extent has an overlap with non-zero area with the other extent
+    bool Extent::overlaps(const Extent& e) const {
+        if (!_crs.isConsistentHoriz(e.crs())) {
+            throw CRSMismatchException("CRS mismatch in overlaps");
+        }
+        return overlapsUnsafe(e);
+    }
 
-	bool Extent::touches(const Extent& e) const {
-		if (!_crs.isConsistentHoriz(e.crs())) {
-			throw CRSMismatchException("CRS mismatch in touches");
-		}
-		//the 'left' extent is the one with the lower xmin
-		coord_t rightxmin = std::max<coord_t>(_xmin, e._xmin);
-		coord_t leftxmax = _xmin <= e._xmin ? _xmax : e._xmax;
-		bool xoverlap = leftxmax >= rightxmin;
-		//the 'bottom' extent is the one with the lower ymin
-		coord_t topymin = std::max<coord_t>(_ymin, e._ymin);
-		coord_t bottymax = _ymin <= e._ymin ? _ymax : e._ymax;
-		bool yoverlap = bottymax >= topymin;
-		return xoverlap && yoverlap;
-	}
+    bool Extent::overlapsUnsafe(const Extent& e) const {
+        return
+            std::max(_xmin, e._xmin) <
+            std::min(_xmax, e._xmax)
+            &&
+            std::max(_ymin, e._ymin) <
+            std::min(_ymax, e._ymax);
+    }
 
-	void Extent::setZUnits(LinearUnit zUnits) {
-		_crs.setZUnits(zUnits);
-	}
+    //returns true if the extents touch at all, even at a single point
 
-	void Extent::defineCRS(const CoordRef& crs) {
-		_crs = crs;
-	}
+    bool Extent::touches(const Extent& e) const {
+        if (!_crs.isConsistentHoriz(e.crs())) {
+            throw CRSMismatchException(
+                "CRS mismatch in touches"
+            );
+        }
 
-	void Extent::defineCRS(CoordRef&& crs) {
-		_crs = std::move(crs);
-	}
+        return
+            std::max(_xmin, e._xmin) <=
+            std::min(_xmax, e._xmax)
+            &&
+            std::max(_ymin, e._ymin) <=
+            std::min(_ymax, e._ymax);
+    }
 
-	void Extent::checkValidExtent() {
-		if (_xmin > _xmax || _ymin > _ymax) {
-			throw InvalidExtentException("Invalid extent");
-		}
-	}
+    void Extent::setZUnits(LinearUnit zUnits) {
+        _crs.setZUnits(zUnits);
+    }
 
-	std::array<double, 6> Extent::getGeoTrans(const UniqueGdalDataset& wgd, const std::string& errormsg) {
-		std::array<double, 6> gt{}; //xmin, xres, xshear, ymax, yshear, yres
-		auto errcode = wgd->GetGeoTransform(gt.data());
-		if (errcode != CE_None) {
-			throw InvalidRasterFileException("GDAL error: " + errormsg);
-		}
-		return gt;
-	}
+    void Extent::defineCRS(const CoordRef& crs) {
+        _crs = crs;
+    }
 
-	void Extent::extentInitFromGDALRaster(const UniqueGdalDataset& wgd, const std::array<double, 6>& geotrans) {
-		//xmin, xres, xshear, ymax, yshear, yres
-		int ncol = wgd->GetRasterXSize();
-		int nrow = wgd->GetRasterYSize();
-		_xmin = geotrans[0];
-		_xmax = geotrans[0] + geotrans[1] * ncol;
-		_ymax = geotrans[3];
-		_ymin = geotrans[3] + geotrans[5] * nrow; //yres is a negative number so this is correct
+    void Extent::defineCRS(CoordRef&& crs) {
+        _crs = std::move(crs);
+    }
 
-		auto wkt = wgd->GetProjectionRef();
-		_crs = CoordRef(wkt);
-	}
+    void Extent::checkValidExtent() {
+        if (!std::isfinite(_xmin) ||
+            !std::isfinite(_xmax) ||
+            !std::isfinite(_ymin) ||
+            !std::isfinite(_ymax) ||
+            _xmin > _xmax ||
+            _ymin > _ymax) {
+            throw InvalidExtentException("Invalid extent");
+        }
+    }
 
-	void Extent::_setFromLasIO(const LasIO& las)
-	{
-		_crs = CoordRef(las);
-		_xmin = las.header.xmin;
-		_xmax = las.header.xmax;
-		_ymin = las.header.ymin;
-		_ymax = las.header.ymax;
-		checkValidExtent();
-	}
+    std::array<double, 6> Extent::getGeoTrans(const UniqueGdalDataset& wgd, const std::string& errormsg) {
+        std::array<double, 6> gt{}; //xmin, xres, xshear, ymax, yshear, yres
+        auto errcode = wgd->GetGeoTransform(gt.data());
+        if (errcode != CE_None) {
+            throw InvalidRasterFileException("GDAL error: " + errormsg);
+        }
+        return gt;
+    }
 
-	void Extent::_extentInitFromDtmHeader(const DtmHeader& dtm)
-	{
-		_xmin = dtm.x - dtm.dx / 2;
+    void Extent::extentInitFromGDALRaster(const UniqueGdalDataset& wgd, const std::array<double, 6>& geotrans) {
+
+        if (geotrans[2] != 0 ||
+            geotrans[4] != 0 ||
+            geotrans[1] <= 0 ||
+            geotrans[5] >= 0) {
+            throw InvalidRasterFileException(
+                "Unsupported raster geotransform"
+            );
+        }
+
+        //xmin, xres, xshear, ymax, yshear, yres
+        int ncol = wgd->GetRasterXSize();
+        int nrow = wgd->GetRasterYSize();
+        _xmin = geotrans[0];
+        _xmax = geotrans[0] + geotrans[1] * ncol;
+        _ymax = geotrans[3];
+        _ymin = geotrans[3] + geotrans[5] * nrow; //yres is a negative number so this is correct
+
+        auto wkt = wgd->GetProjectionRef();
+        _crs = CoordRef(wkt);
+    }
+
+    void Extent::_setFromLasIO(const LasIO& las)
+    {
+        _crs = CoordRef(las);
+        _xmin = las.header.xmin;
+        _xmax = las.header.xmax;
+        _ymin = las.header.ymin;
+        _ymax = las.header.ymax;
+        checkValidExtent();
+    }
+
+    void Extent::_extentInitFromDtmHeader(const DtmHeader& dtm)
+    {
+        _xmin = dtm.x - dtm.dx / 2;
         _xmax = _xmin + dtm.dx * dtm.cols;
         _ymin = dtm.y - dtm.dy / 2;
         _ymax = _ymin + dtm.dy * dtm.rows;
-		checkValidExtent();
+        checkValidExtent();
 
-		try {
-			_crs = CoordRef(dtm);
-		}
-		catch (const UnableToDeduceCRSException&) {
-			_crs = CoordRef();
-			LinearUnit zUnits = linearUnitPresets::unknownLinear;
-			if (dtm.zUnits == 1) {
-				zUnits = linearUnitPresets::meter;
-			}
-			else if (dtm.zUnits == 0) {
-				zUnits = linearUnitPresets::usSurveyFoot;
-			}
+        try {
+            _crs = CoordRef(dtm);
+        }
+        catch (const UnableToDeduceCRSException&) {
+            _crs = CoordRef();
+            LinearUnit zUnits = linearUnitPresets::unknownLinear;
+            if (dtm.zUnits == 1) {
+                zUnits = linearUnitPresets::meter;
+            }
+            else if (dtm.zUnits == 0) {
+                zUnits = linearUnitPresets::usSurveyFoot;
+            }
 
-			_crs.setZUnits(zUnits);
-		}
-	}
+            _crs.setZUnits(zUnits);
+        }
+    }
 
 
-	bool operator==(const Extent& lhs, const Extent& rhs) {
-		bool same = true;
-		auto near = [](coord_t x, coord_t y) {
-			return std::abs(x - y) < LAPIS_EPSILON;
-		};
-		same = same && near(lhs.xmin(), rhs.xmin());
-		same = same && near(lhs.xmax(), rhs.xmax());
-		same = same && near(lhs.ymin(), rhs.ymin());
-		same = same && near(lhs.ymax(), rhs.ymax());
-		same = same && lhs.crs().isConsistentHoriz(rhs.crs());
-		return same;
-	}
-	bool operator!=(const Extent& lhs, const Extent& rhs) {
-		return !(lhs == rhs);
-	}
-	std::ostream& operator<<(std::ostream& os, const Extent& e) {
-		os << "EXTENT: xmin: " << e.xmin() << " xmax: " << e.xmax() << " ymin: " << e.ymin() << " ymax: " << e.ymax();
-		return os;
-	}
+    bool operator==(const Extent& lhs, const Extent& rhs) {
+        bool same = true;
+        auto near = [](coord_t x, coord_t y) {
+            return std::abs(x - y) < LAPIS_EPSILON;
+            };
+        same = same && near(lhs.xmin(), rhs.xmin());
+        same = same && near(lhs.xmax(), rhs.xmax());
+        same = same && near(lhs.ymin(), rhs.ymin());
+        same = same && near(lhs.ymax(), rhs.ymax());
+        same = same && lhs.crs().isConsistentHoriz(rhs.crs());
+        return same;
+    }
+    bool operator!=(const Extent& lhs, const Extent& rhs) {
+        return !(lhs == rhs);
+    }
+    std::ostream& operator<<(std::ostream& os, const Extent& e) {
+        os << "EXTENT: xmin: " << e.xmin() << " xmax: " << e.xmax() << " ymin: " << e.ymin() << " ymax: " << e.ymax();
+        return os;
+    }
 
-	//This function creates a new extent object with only the overlapping area of the two given extents
-	//If they do not touch, this will throw an exception
-	Extent cropExtent(const Extent& base, const Extent& e) {
-		if (!(base.crs().isConsistentHoriz(e.crs()))) {
-			throw CRSMismatchException("CRS mismatch in cropExtent");
-		}
-		if (!base.touches(e)) {
-			throw OutsideExtentException("Outside extent in cropExtent");
-		}
-		coord_t xmin = std::max(base.xmin(), e.xmin());
-		coord_t xmax = std::min(base.xmax(), e.xmax());
-		coord_t ymin = std::max(base.ymin(), e.ymin());
-		coord_t ymax = std::min(base.ymax(), e.ymax());
-		return Extent(xmin, xmax, ymin, ymax, base.crs());
-	}
+    //This function creates a new extent object with only the overlapping area of the two given extents
+    //If they do not touch, this will throw an exception
+    Extent cropExtent(const Extent& base, const Extent& e) {
+        if (!base.touches(e)) {
+            throw OutsideExtentException("Outside extent in cropExtent");
+        }
+        coord_t xmin = std::max(base.xmin(), e.xmin());
+        coord_t xmax = std::min(base.xmax(), e.xmax());
+        coord_t ymin = std::max(base.ymin(), e.ymin());
+        coord_t ymax = std::min(base.ymax(), e.ymax());
+        return Extent(xmin, xmax, ymin, ymax, base.crs());
+    }
 
-	//This function creates a new extent object which is the smallest extent to encompass both of the given extents
-	Extent extendExtent(const Extent& base, const Extent& e) {
-		if (!(base.crs().isConsistentHoriz(e.crs()))) {
-			throw CRSMismatchException("CRS mismatch in extendExtent");
-		}
-		coord_t xmin = std::min(base.xmin(), e.xmin());
-		coord_t xmax = std::max(base.xmax(), e.xmax());
-		coord_t ymin = std::min(base.ymin(), e.ymin());
-		coord_t ymax = std::max(base.ymax(), e.ymax());
-		return Extent(xmin, xmax, ymin, ymax, base.crs());
-	}
-	Extent bufferExtent(const Extent& base, coord_t bufferSize)
-	{
-		return Extent{ base.xmin() - bufferSize,base.xmax() + bufferSize,base.ymin() - bufferSize,base.ymax() + bufferSize, base.crs() };
-	}
+    //This function creates a new extent object which is the smallest extent to encompass both of the given extents
+    Extent extendExtent(const Extent& base, const Extent& e) {
+        if (!(base.crs().isConsistentHoriz(e.crs()))) {
+            throw CRSMismatchException("CRS mismatch in extendExtent");
+        }
+        coord_t xmin = std::min(base.xmin(), e.xmin());
+        coord_t xmax = std::max(base.xmax(), e.xmax());
+        coord_t ymin = std::min(base.ymin(), e.ymin());
+        coord_t ymax = std::max(base.ymax(), e.ymax());
+        return Extent(xmin, xmax, ymin, ymax, base.crs());
+    }
+    Extent bufferExtent(const Extent& base, coord_t bufferSize)
+    {
+        return Extent{ base.xmin() - bufferSize,base.xmax() + bufferSize,base.ymin() - bufferSize,base.ymax() + bufferSize, base.crs() };
+    }
 
-	Extent projectExtentOuter(const Extent& base, const CoordRef& targetCRS)
-	{
-		return QuadExtent(base, targetCRS).outerExtent();
-	}
+    Extent projectExtentOuter(const Extent& base, const CoordRef& targetCRS)
+    {
+        if (base.crs().isConsistentHoriz(targetCRS)) {
+            return Extent{
+                base.xmin(), base.xmax(),
+                base.ymin(), base.ymax(),
+                targetCRS
+            };
+        }
 
-	coord_t Extent::xspan() const
-	{
-		return xmax() - xmin();
-	}
+        const CoordTransform& tr =
+            CoordTransformFactory::getTransform(
+                base.crs(), targetCRS
+            );
 
-	coord_t Extent::yspan() const {
-		return ymax() - ymin();
-	}
+        double xmin, ymin, xmax, ymax;
+
+        int success = proj_trans_bounds(
+            ProjContextByThread::get(),
+            tr.getPtr(),
+            PJ_FWD,
+            base.xmin(), base.ymin(),
+            base.xmax(), base.ymax(),
+            &xmin, &ymin,
+            &xmax, &ymax,
+            21
+        );
+
+        if (!success ||
+            !std::isfinite(xmin) ||
+            !std::isfinite(xmax) ||
+            !std::isfinite(ymin) ||
+            !std::isfinite(ymax)) {
+            throw InvalidExtentException(
+                "Unable to reproject extent"
+            );
+        }
+
+        return Extent{
+            xmin, xmax, ymin, ymax, targetCRS
+        };
+    }
+
+    coord_t Extent::xspan() const
+    {
+        return xmax() - xmin();
+    }
+
+    coord_t Extent::yspan() const {
+        return ymax() - ymin();
+    }
 }

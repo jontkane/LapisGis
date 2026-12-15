@@ -289,4 +289,30 @@ namespace lapis {
         // This should transform and check (result depends on transformation)
         pWgs84.overlapsExtent(e1); // Just verify it doesn't crash
     }
+
+    TEST(VectorTest, OrthogonalPolygonExtentOverlap) {
+        Polygon p{ Extent(0, 10, 4, 6) };
+        Extent e{ 4, 6, 0, 10 };
+
+        EXPECT_TRUE(p.overlapsExtentSameCrs(e));
+    }
+
+    TEST(VectorTest, SmallPolygonLargeCoordinates) {
+        Polygon p{ Extent(2000000, 2000000.01, 500000, 500000.01) };
+
+        EXPECT_NEAR(p.area(), 0.0001, 1e-10);
+    }
+
+    TEST(VectorTest, DuplicateFields) {
+        AttributeTable table;
+
+        table.addIntegerField("test");
+
+        EXPECT_ANY_THROW(table.addIntegerField("test"));
+        EXPECT_ANY_THROW(table.addRealField("test"));
+        EXPECT_ANY_THROW(table.addStringField("test", 10));
+
+        EXPECT_EQ(table.getAllFieldNames().size(), 1);
+        EXPECT_EQ(table.getFieldType("test"), FieldType::Integer);
+    }
 }

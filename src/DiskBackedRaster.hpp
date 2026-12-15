@@ -1,3 +1,6 @@
+#pragma once
+#ifndef LAPIS_DISKBACKEDRASTER_H
+#define LAPIS_DISKBACKEDRASTER_H
 #include"Alignment.hpp"
 
 namespace lapis {
@@ -16,27 +19,27 @@ namespace lapis {
         DiskBackedRaster& operator=(DiskBackedRaster&&) = default;
         DiskBackedRaster& operator=(const DiskBackedRaster&) = delete;
 
-        xtl::xoptional<T> atCell(cell_t cell) const;
-        xtl::xoptional<T> atRC(const rowcol_t row, const rowcol_t col) const;
-        xtl::xoptional<T> atXY(const coord_t x, const coord_t y) const;
+        std::optional<T> atCell(cell_t cell) const;
+        std::optional<T> atRC(const rowcol_t row, const rowcol_t col) const;
+        std::optional<T> atXY(const coord_t x, const coord_t y) const;
 
-        xtl::xoptional<T> operator[](cell_t cell) const;
-        xtl::xoptional<T> atCellUnsafe(cell_t cell) const;
-        xtl::xoptional<T> atRCUnsafe(const rowcol_t row, const rowcol_t col) const;
-        xtl::xoptional<T> atXYUnsafe(const coord_t x, const coord_t y) const;
+        std::optional<T> operator[](cell_t cell) const;
+        std::optional<T> atCellUnsafe(cell_t cell) const;
+        std::optional<T> atRCUnsafe(const rowcol_t row, const rowcol_t col) const;
+        std::optional<T> atXYUnsafe(const coord_t x, const coord_t y) const;
 
         void setCell(cell_t cell, T value);
-        void setCell(cell_t cell, xtl::xoptional<T> value);
+        void setCell(cell_t cell, std::optional<T> value);
         void setCellUnsafe(cell_t cell, T value);
-        void setCellUnsafe(cell_t cell, xtl::xoptional<T> value);
+        void setCellUnsafe(cell_t cell, std::optional<T> value);
         void setRC(const rowcol_t row, const rowcol_t col, T value);
-        void setRC(const rowcol_t row, const rowcol_t col, xtl::xoptional<T> value);
+        void setRC(const rowcol_t row, const rowcol_t col, std::optional<T> value);
         void setRCUnsafe(const rowcol_t row, const rowcol_t col, T value);
-        void setRCUnsafe(const rowcol_t row, const rowcol_t col, xtl::xoptional<T> value);
+        void setRCUnsafe(const rowcol_t row, const rowcol_t col, std::optional<T> value);
         void setXY(const coord_t x, const coord_t y, T value);
-        void setXY(const coord_t x, const coord_t y, xtl::xoptional<T> value);
+        void setXY(const coord_t x, const coord_t y, std::optional<T> value);
         void setXYUnsafe(const coord_t x, const coord_t y, T value);
-        void setXYUnsafe(const coord_t x, const coord_t y, xtl::xoptional<T> value);
+        void setXYUnsafe(const coord_t x, const coord_t y, std::optional<T> value);
 
         void flush();
 
@@ -117,7 +120,7 @@ namespace lapis {
         if (GDT() == GDT_Unknown) {
             throw std::runtime_error("Invalid value type for DiskBackedRaster");
         }
-        _dataset = rasterGDALWrapper(filename);
+        _dataset = rasterGDALWrapper(filename, true);
         if (!_dataset) {
             throw std::runtime_error("Failed to open raster file: " + filename);
         }
@@ -128,37 +131,37 @@ namespace lapis {
         _noDataValue = static_cast<T>(_band->GetNoDataValue());
     }
     template<class T>
-    inline xtl::xoptional<T> DiskBackedRaster<T>::atCell(cell_t cell) const
+    inline std::optional<T> DiskBackedRaster<T>::atCell(cell_t cell) const
     {
         _checkCell(cell);
         return atCellUnsafe(cell);
     }
     template<class T>
-    inline xtl::xoptional<T> DiskBackedRaster<T>::atRC(const rowcol_t row, const rowcol_t col) const
+    inline std::optional<T> DiskBackedRaster<T>::atRC(const rowcol_t row, const rowcol_t col) const
     {
         _checkRow(row);
         _checkCol(col);
         return atRCUnsafe(row, col);
     }
     template<class T>
-    inline xtl::xoptional<T> DiskBackedRaster<T>::atXY(const coord_t x, const coord_t y) const
+    inline std::optional<T> DiskBackedRaster<T>::atXY(const coord_t x, const coord_t y) const
     {
         _checkX(x);
         _checkY(y);
         return atXYUnsafe(x, y);
     }
     template<class T>
-    inline xtl::xoptional<T> DiskBackedRaster<T>::operator[](cell_t cell) const
+    inline std::optional<T> DiskBackedRaster<T>::operator[](cell_t cell) const
     {
         return atCellUnsafe(cell);
     }
     template<class T>
-    inline xtl::xoptional<T> DiskBackedRaster<T>::atCellUnsafe(cell_t cell) const
+    inline std::optional<T> DiskBackedRaster<T>::atCellUnsafe(cell_t cell) const
     {
         return atRCUnsafe(rowFromCellUnsafe(cell), colFromCellUnsafe(cell));
     }
     template<class T>
-    inline xtl::xoptional<T> DiskBackedRaster<T>::atRCUnsafe(const rowcol_t row, const rowcol_t col) const
+    inline std::optional<T> DiskBackedRaster<T>::atRCUnsafe(const rowcol_t row, const rowcol_t col) const
     {
         std::scoped_lock lock(*_mut);
         T value;
@@ -167,12 +170,12 @@ namespace lapis {
             throw std::runtime_error("RasterIO failed");
         }
         if (value == _noDataValue) {
-            return xtl::xoptional<T>();
+            return std::nullopt;
         }
-        return xtl::xoptional<T>(value);
+        return value;
     }
     template<class T>
-    inline xtl::xoptional<T> DiskBackedRaster<T>::atXYUnsafe(const coord_t x, const coord_t y) const
+    inline std::optional<T> DiskBackedRaster<T>::atXYUnsafe(const coord_t x, const coord_t y) const
     {
         return atRCUnsafe(rowFromYUnsafe(y), colFromXUnsafe(x));
     }
@@ -183,7 +186,7 @@ namespace lapis {
         setCellUnsafe(cell, value);
     }
     template<class T>
-    inline void DiskBackedRaster<T>::setCell(cell_t cell, xtl::xoptional<T> value)
+    inline void DiskBackedRaster<T>::setCell(cell_t cell, std::optional<T> value)
     {
         _checkCell(cell);
         setCellUnsafe(cell, value);
@@ -194,7 +197,7 @@ namespace lapis {
         setRCUnsafe(rowFromCellUnsafe(cell), colFromCellUnsafe(cell), value);
     }
     template<class T>
-    inline void DiskBackedRaster<T>::setCellUnsafe(cell_t cell, xtl::xoptional<T> value)
+    inline void DiskBackedRaster<T>::setCellUnsafe(cell_t cell, std::optional<T> value)
     {
         setRCUnsafe(rowFromCellUnsafe(cell), colFromCellUnsafe(cell), value);
     }
@@ -206,7 +209,7 @@ namespace lapis {
         setRCUnsafe(row, col, value);
     }
     template<class T>
-    inline void DiskBackedRaster<T>::setRC(const rowcol_t row, const rowcol_t col, xtl::xoptional<T> value)
+    inline void DiskBackedRaster<T>::setRC(const rowcol_t row, const rowcol_t col, std::optional<T> value)
     {
         _checkRow(row);
         _checkCol(col);
@@ -222,7 +225,7 @@ namespace lapis {
         }
     }
     template<class T>
-    inline void DiskBackedRaster<T>::setRCUnsafe(const rowcol_t row, const rowcol_t col, xtl::xoptional<T> value)
+    inline void DiskBackedRaster<T>::setRCUnsafe(const rowcol_t row, const rowcol_t col, std::optional<T> value)
     {
         if (!value.has_value()) {
             setRCUnsafe(row, col, _noDataValue);
@@ -239,7 +242,7 @@ namespace lapis {
         setXYUnsafe(x, y, value);
     }
     template<class T>
-    inline void DiskBackedRaster<T>::setXY(const coord_t x, const coord_t y, xtl::xoptional<T> value)
+    inline void DiskBackedRaster<T>::setXY(const coord_t x, const coord_t y, std::optional<T> value)
     {
         _checkX(x);
         _checkY(y);
@@ -251,14 +254,14 @@ namespace lapis {
         setRCUnsafe(rowFromYUnsafe(y), colFromXUnsafe(x), value);
     }
     template<class T>
-    inline void DiskBackedRaster<T>::setXYUnsafe(const coord_t x, const coord_t y, xtl::xoptional<T> value)
+    inline void DiskBackedRaster<T>::setXYUnsafe(const coord_t x, const coord_t y, std::optional<T> value)
     {
         setRCUnsafe(rowFromYUnsafe(y), colFromXUnsafe(x), value);
     }
     template<class T>
-    inline void DiskBackedRaster<T>::flush()
-    {
+    inline void DiskBackedRaster<T>::flush() {
         if (_dataset) {
+            std::scoped_lock lock(*_mut);
             _dataset->FlushCache();
         }
     }
@@ -268,3 +271,5 @@ namespace lapis {
         return std::filesystem::path(_dataset->GetDescription());
     }
 }
+
+#endif

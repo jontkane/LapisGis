@@ -153,4 +153,40 @@ namespace lapis {
         EXPECT_LE(backProj.ymin(), e.ymin());
         EXPECT_GE(backProj.ymax(), e.ymax());
 	}
+
+	TEST(ExtentTest, degenerateOverlap) {
+		Extent base{ 0, 100, 0, 100 };
+		Extent line{ 50, 50, 25, 75 };
+		Extent point{ 50, 50, 50, 50 };
+
+		EXPECT_FALSE(base.overlaps(line));
+		EXPECT_FALSE(line.overlaps(base));
+
+		EXPECT_FALSE(base.overlaps(point));
+		EXPECT_FALSE(point.overlaps(base));
+
+		EXPECT_TRUE(base.touches(line));
+		EXPECT_TRUE(base.touches(point));
+	}
+
+	TEST(ExtentTest, invalidExtent) {
+		EXPECT_THROW(
+			(Extent{ 100, 0, 0, 100 }),
+			InvalidExtentException
+		);
+
+		EXPECT_THROW(
+			(Extent{ 0, 100, 100, 0 }),
+			InvalidExtentException
+		);
+
+		EXPECT_THROW(
+			(Extent{
+				0,
+				std::numeric_limits<coord_t>::infinity(),
+				0, 100
+				}),
+			InvalidExtentException
+		);
+	}
 }

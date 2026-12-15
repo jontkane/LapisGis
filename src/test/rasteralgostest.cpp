@@ -31,9 +31,9 @@ namespace lapis {
 		EXPECT_EQ((Alignment)out, a);
 
 		EXPECT_FALSE(out[0].has_value());
-		EXPECT_TRUE(out[1].has_value());
-		EXPECT_TRUE(out[2].has_value());
-		EXPECT_TRUE(out[3].has_value());
+		ASSERT_TRUE(out[1].has_value());
+		ASSERT_TRUE(out[2].has_value());
+		ASSERT_TRUE(out[3].has_value());
 
 		EXPECT_EQ(out[1].value(), 7);
 		EXPECT_EQ(out[2].value(), 13);
@@ -47,9 +47,9 @@ namespace lapis {
 		EXPECT_EQ((Alignment)out, a);
 
 		EXPECT_FALSE(out[0].has_value());
-		EXPECT_TRUE(out[1].has_value());
-		EXPECT_TRUE(out[2].has_value());
-		EXPECT_TRUE(out[3].has_value());
+		ASSERT_TRUE(out[1].has_value());
+		ASSERT_TRUE(out[2].has_value());
+		ASSERT_TRUE(out[3].has_value());
 
 		EXPECT_NEAR(out[1].value(), 4.5, 0.01);
 		EXPECT_NEAR(out[2].value(), 10.5, 0.01);
@@ -63,9 +63,9 @@ namespace lapis {
 		EXPECT_EQ((Alignment)out, a);
 
 		EXPECT_FALSE(out[0].has_value());
-		EXPECT_TRUE(out[1].has_value());
-		EXPECT_TRUE(out[2].has_value());
-		EXPECT_TRUE(out[3].has_value());
+		ASSERT_TRUE(out[1].has_value());
+		ASSERT_TRUE(out[2].has_value());
+		ASSERT_TRUE(out[3].has_value());
 
 		EXPECT_NEAR(out[1].value(), 2.06, 0.01);
 		EXPECT_NEAR(out[2].value(), 2.06, 0.01);
@@ -131,7 +131,7 @@ namespace lapis {
 			}
 		}
 		// 4. Order-sensitive combiner
-		auto firstCombiner = [](xtl::xoptional<double> a, xtl::xoptional<double> b) {
+		auto firstCombiner = [](std::optional<double> a, std::optional<double> b) {
 			if (a.has_value()) return a;
 			return b;
 			};
@@ -585,5 +585,35 @@ namespace lapis {
         EXPECT_EQ(mean[2], (2 + 4 + 5) / 3);
         ASSERT_TRUE(mean.find(3) != mean.end());
         EXPECT_EQ(mean[3], (6 + 7 + 8) / 3);
+	}
+
+	TEST_F(RasterAlgosTest, mosaicMissingCombinerResult) {
+		Alignment a{ Extent(0, 2, 0, 2), 2, 2 };
+
+		Raster<double> r1{ a };
+		Raster<double> r2{ a };
+
+		for (cell_t cell = 0; cell < r1.ncell(); ++cell) {
+			r1[cell].value() = 10.;
+			r1[cell].has_value() = true;
+
+			r2[cell].value() = 20.;
+			r2[cell].has_value() = true;
+		}
+
+		auto combiner = [](std::optional<double> a,
+			std::optional<double> b)
+			-> std::optional<double>
+			{
+				return std::nullopt;
+			};
+
+		std::vector<Raster<double>*> rasters{ &r1, &r2 };
+
+		auto out = mosaic(rasters, combiner);
+
+		for (cell_t cell = 0; cell < out.ncell(); ++cell) {
+			EXPECT_FALSE(out[cell].has_value());
+		}
 	}
 }

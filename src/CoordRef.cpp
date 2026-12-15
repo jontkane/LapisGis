@@ -9,52 +9,77 @@ extern "C" {
 	void VSIFree(void* data);
 }
 
-namespace {
-	struct PairPJHasher {
-		size_t operator()(const std::pair<std::uint64_t, std::uint64_t>& p) const {
-			size_t h1 = std::hash<std::uint64_t>()(p.first);
-			size_t h2 = std::hash<std::uint64_t>()(p.second);
-			return h1 ^ (h2 << 1);
-		}
-	};
-}
-
 namespace lapis {
+
+
+	namespace {
+		struct PairPJHasher {
+			size_t operator()(const std::pair<std::uint64_t, std::uint64_t>& p) const {
+				size_t h1 = std::hash<std::uint64_t>()(p.first);
+				size_t h2 = std::hash<std::uint64_t>()(p.second);
+				return h1 ^ (h2 << 1);
+			}
+		};
+
+		std::optional<std::string> threadSafeGetWkt(
+			const ThreadSafeSharedPJ& p,
+			PJ_WKT_TYPE type,
+			const char* const* options = nullptr
+		) {
+
+			//Something about multithreading WKT generation isn't thread safe
+			//Idk exactly why, but this should be called rarely enough to not matter (hopefully)
+
+			static std::mutex mutex;
+			std::scoped_lock lock{ mutex };
+
+			const char* wkt = proj_as_wkt(
+				ProjContextByThread::get(),
+				p.get(),
+				type,
+				options
+			);
+
+			if (!wkt) {
+				return std::nullopt;
+			}
+
+			return std::string(wkt);
+		}
+	}
+
 	CoordRef::CoordRef(const std::string& s) {
 		_crsFromString(s);
+		_p = _internPJ(_p);
 		_zUnits = _inferZUnits();
 	}
 
 	CoordRef::CoordRef(const std::string& s, LinearUnit zUnits) {
 		_crsFromString(s);
+		_p = _internPJ(_p);
 		setZUnits(zUnits);
 	}
 
-	CoordRef::CoordRef(const char* s) 
+	CoordRef::CoordRef(const char* s)
+        : CoordRef(s ? std::string(s) : std::string())
 	{
-		if (s) {
-			_crsFromString(std::string(s));
-            _zUnits = _inferZUnits();
-		}
 	}
 
 	CoordRef::CoordRef(const char* s, LinearUnit zUnits)
+        : CoordRef(s ? std::string(s) : std::string(), zUnits)
 	{
-		if (s) {
-			_crsFromString(std::string(s));
-		}
-		setZUnits(zUnits);
 	}
 
 	CoordRef::CoordRef(const ThreadSafeSharedPJ& pj)
 	{
-		_p = pj;
+		_p = _internPJ(pj);
 		_zUnits = _inferZUnits();
 	}
 
 	CoordRef::CoordRef(const LasIO& las)
 	{
 		_crsFromLasIO(las);
+        _p = _internPJ(_p);
 		_zUnits = _inferZUnits();
 	}
 
@@ -62,6 +87,7 @@ namespace lapis {
 	{
 		if (osr != nullptr) {
 			_crsFromString(osr->exportToWkt());
+			_p = _internPJ(_p);
 			_zUnits = _inferZUnits();
 		}
 	}
@@ -172,12 +198,15 @@ namespace lapis {
 		}
 	}
 
-	const std::string CoordRef::getPrettyWKT() const {
+	std::string CoordRef::getPrettyWKT() const {
 		if (isEmpty()) {
 			return std::string("");
 		}
-		const char* simplifiedchar = proj_as_wkt(ProjContextByThread::get(), _p.get(), PJ_WKT2_2019_SIMPLIFIED, nullptr);
-		std::string simplified{ simplifiedchar };
+		auto simplifiedOpt = threadSafeGetWkt(_p, PJ_WKT2_2019_SIMPLIFIED, nullptr);
+		if (!simplifiedOpt.has_value()) {
+			return getCompleteWKT();
+		}
+		std::string simplified{ simplifiedOpt.value() };
 
 
 		if (!simplified.empty()) {
@@ -192,39 +221,44 @@ namespace lapis {
 		return getCompleteWKT();
 	}
 
-	const std::string CoordRef::getCompleteWKT() const
+	std::string CoordRef::getCompleteWKT() const
 	{
 		if (isEmpty()) {
 			return std::string("");
 		}
 
-		//Multithreading was sometimes causing problems here despite the different proj contexts. Either a bug in proj or I'm missing something about how the functions are supposed to be used.
-		//Either way, this function is called rarely enough that using a mutex to manage it doesn't really slow the code down.
-		static std::mutex mut;
-		std::scoped_lock lock{ mut };
-
-		const char* wkt = proj_as_wkt(ProjContextByThread::get(), _p.get(), PJ_WKT2_2019, nullptr);
-		std::string out{ wkt };
+		auto wktOpt = threadSafeGetWkt(_p, PJ_WKT2_2019, nullptr);
+		if (!wktOpt.has_value()) {
+            throw UnableToDeduceCRSException("Failed to get WKT from PROJ");
+		}
+		std::string out{ wktOpt.value() };
 		return out;
 	}
 
-	const std::string CoordRef::getSingleLineWKT() const
+	std::string CoordRef::getSingleLineWKT() const
 	{
 		if (isEmpty()) {
 			return std::string("");
 		}
         const char* const options[] = { "MULTILINE=NO", nullptr };
-		const char* wkt = proj_as_wkt(ProjContextByThread::get(), _p.get(), PJ_WKT2_2019, options);
-		std::string out{ wkt };
+		auto wktOpt = threadSafeGetWkt(_p, PJ_WKT2_2019, options);
+        if (!wktOpt.has_value()) {
+            throw UnableToDeduceCRSException("Failed to get WKT from PROJ");
+        }
+		std::string out{ wktOpt.value() };
 		return out;
 	}
 
-	const std::string CoordRef::getShortName() const
+	std::string CoordRef::getShortName() const
 	{
 		if (isEmpty()) {
 			return "Unknown";
 		}
-		return proj_get_name(_p.get());
+        const char* name = proj_get_name(_p.get());
+		if (!name) {
+            throw UnableToDeduceCRSException("Failed to get name from PROJ");
+		}
+		return std::string{name};
 	}
 
 	bool CoordRef::isEmpty() const {
@@ -275,19 +309,21 @@ namespace lapis {
 			}
 		}
 
+		bool result = false;
 		if (isSame(other)) {
-			return true;
+			result = true;
 		}
 		
-		ThreadSafeSharedPJ thishoriz = getHorizontalCrs(_p);
-		ThreadSafeSharedPJ otherhoriz = getHorizontalCrs(other._p);
-
-		bool result = proj_is_equivalent_to_with_ctx(
-			ProjContextByThread::get(),
-			thishoriz.get(),
-			otherhoriz.get(),
-			PJ_COMP_EQUIVALENT
-		);
+		if (!result) {
+			ThreadSafeSharedPJ thishoriz = getHorizontalCrs(_p);
+			ThreadSafeSharedPJ otherhoriz = getHorizontalCrs(other._p);
+			result = proj_is_equivalent_to_with_ctx(
+				ProjContextByThread::get(),
+				thishoriz.get(),
+				otherhoriz.get(),
+				PJ_COMP_EQUIVALENT
+			);
+		}
 
 		{
 			std::scoped_lock lock{ cacheMutex };
@@ -429,16 +465,9 @@ namespace lapis {
 		return candidate;
 	}
 
-	PJ* CoordRef::getPtr() {
+	PJ* CoordRef::getPtr() const
+	{
 		return _p.get();
-	}
-
-	const PJ* CoordRef::getPtr() const {
-		return _p.get();
-	}
-
-	ThreadSafeSharedPJ& CoordRef::getSharedPtr() {
-		return _p;
 	}
 
 	const ThreadSafeSharedPJ& CoordRef::getSharedPtr() const {
@@ -447,9 +476,6 @@ namespace lapis {
 
 	OGRSpatialReference* CoordRef::gdalSpatialRef() const
 	{
-		if (!_p) {
-			return nullptr;
-		}
 		if (!_p) {
 			return nullptr;
 		}
@@ -487,7 +513,7 @@ namespace lapis {
 			if (s[0] == '+') { //only a proj-string should start with +
 				_p = projCreateWrapper(s + " +type=crs"); //not all methods of producing a proj-string will have this, and it's important to make PROJ realize I'm trying to define a CRS
 			}
-			else if (std::isdigit(s[0])) { //likely an ill-formatted EPSG code
+			else if (std::isdigit(static_cast<unsigned char>(s[0]))) { //likely an ill-formatted EPSG code
 				_p = projCreateWrapper("EPSG:" + s);
 			}
 			else {
@@ -503,6 +529,7 @@ namespace lapis {
 			throw UnableToDeduceCRSException("No extension in " + s);
 		}
 		std::string ext = s.substr(s.size() - 4, 4);
+		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){ return std::tolower(c); });
 
 		if (ext == ".prj") {
 			_crsFromPrj(s);
@@ -536,17 +563,30 @@ namespace lapis {
 		if (!vlrs.gtifKeys.size()) {
 			return; //las file doesn't have a defined CRS
 		}
+		size_t nKeys = vlrs.gtifKeys[0].header.numberOfKeys;
+		if (nKeys > vlrs.gtifKeys.size() - 1) {
+			throw InvalidLasFileException("Truncated GeoTIFF key directory");
+		}
+		if (vlrs.gtifDoubleParams.size() % sizeof(double) != 0) {
+			throw InvalidLasFileException("Invalid GeoTIFF double parameter length");
+		}
 
 		tiffWrapper t{};
 		TIFFMethod method;
 		GTIFSetSimpleTagsMethods(&method);
 
-		ST_SetKey(t.ptr, gtifKeysCode, ((int)vlrs.gtifKeys.size() * sizeof(gtifKey)) / sizeof(std::uint16_t), STT_SHORT, (void*)vlrs.gtifKeys.data());
+		if (!ST_SetKey(t.ptr, gtifKeysCode, ((int)vlrs.gtifKeys.size() * sizeof(gtifKey)) / sizeof(std::uint16_t), STT_SHORT, (void*)vlrs.gtifKeys.data())) {
+			throw InvalidLasFileException("Failed to set GeoTIFF keys");
+		}
 		if (vlrs.gtifDoubleParams.size()) {
-			ST_SetKey(t.ptr, gtifDoublesCode, (int)vlrs.gtifDoubleParams.size() / sizeof(double), STT_DOUBLE, (void*)vlrs.gtifDoubleParams.data());
+			if (!ST_SetKey(t.ptr, gtifDoublesCode, (int)vlrs.gtifDoubleParams.size() / sizeof(double), STT_DOUBLE, (void*)vlrs.gtifDoubleParams.data())) {
+				throw InvalidLasFileException("Failed to set GeoTIFF double parameters");
+			}
 		}
 		if (vlrs.gtifAsciiParams.size()) {
-			ST_SetKey(t.ptr, gtifAsciiCode, (int)vlrs.gtifAsciiParams.size(), STT_ASCII, (void*)vlrs.gtifAsciiParams.data());
+			if (!ST_SetKey(t.ptr, gtifAsciiCode, (int)vlrs.gtifAsciiParams.size(), STT_ASCII, (void*)vlrs.gtifAsciiParams.data())) {
+				throw InvalidLasFileException("Failed to set GeoTIFF ASCII parameters");
+			}
 		}
 
 		gtifWrapper g{ t,&method };
@@ -595,7 +635,15 @@ namespace lapis {
 		auto vect = vectorGDALWrapper(s);
 		if (vect) {
 			OGRLayer* layer = vect->GetLayer(0);
+			if (!layer) {
+				_p = ThreadSafeSharedPJ();
+				return;
+			}
 			OGRSpatialReference* osr = layer->GetSpatialRef();
+			if (!osr) {
+				_p = ThreadSafeSharedPJ();
+				return;
+			}
 			_p = sharedPJFromOSR(*osr);
 		}
 	}
@@ -619,7 +667,40 @@ namespace lapis {
 			nullptr, nullptr, nullptr,
 			&convFactor, &unitName,
 			nullptr, nullptr);
-		return LinearUnit(std::string(unitName), convFactor);
+		std::string strName;
+		if (!unitName) {
+			strName = "unknown";
+		}
+		else {
+            strName = std::string(unitName);
+		}
+		return LinearUnit(strName, convFactor);
+	}
+
+	ThreadSafeSharedPJ CoordRef::_internPJ(const ThreadSafeSharedPJ& p) {
+		if (!p) {
+			return p;
+		}
+
+		static std::unordered_map<
+			std::string, ThreadSafeSharedPJ
+		> cache;
+
+		static std::mutex mutex;
+
+		// Serialize outside the lock.
+		auto wktOpt = threadSafeGetWkt(p, PJ_WKT2_2019, nullptr);
+		if (!wktOpt.has_value()) {
+			return p;
+		}
+		std::string key{ wktOpt.value() };
+
+		std::scoped_lock lock{ mutex };
+
+		auto [it, inserted] =
+			cache.try_emplace(std::move(key), p);
+
+		return it->second;
 	}
 
 	bool CoordRefComparator::operator()(const CoordRef& a, const CoordRef& b) const

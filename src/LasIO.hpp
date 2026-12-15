@@ -4,6 +4,7 @@
 
 #include"LapisGisTypeDefs.hpp"
 #include"GeoTiffWrapper.hpp"
+#include"GisExceptions.hpp"
 
 //This class implements the reading of the header of a las or laz file without the full overhead of using laszip
 //If you just need the extent or projection or something like that, this should be a lot faster (hopefully)
@@ -235,25 +236,48 @@ namespace lapis {
 
 		//templated so that VLRs and EVLRs can share code despite having different int types for record length
 		template<class T>
-		void _readVLRs(std::uint32_t nVLR, std::uint32_t pointOffset = std::numeric_limits<std::uint32_t>::max());
+		void _readVLRs(std::uint32_t nVLR, std::uint64_t endOffset = std::numeric_limits<std::uint64_t>::max());
 
 		void _initChunks();
 
 		template<class T>
 		void _readBytes(T* ptr);
 
+		void _readBuffer(char* buffer, size_t size);
+
+		void _checkFileRange(uint64_t offset, uint64_t length) const;
+
 		std::unique_ptr<std::ifstream> _ifs;
 		lazperf::las_decompressor::ptr _decompressor;
-		lazperf::chunk* _currentChunk = nullptr;
+
 		std::vector<lazperf::chunk> _chunks;
+		size_t _currentChunkIndex = 0;
+		uint64_t _pointsRead = 0;
 		uint64_t _pointInChunk = 0;
+		uint64_t _chunkBytesRemaining = 0;
+
+		uint64_t _fileSize = 0;
+        bool _foundCompressionInfo = false;
 
 	};
 
 	template<class T>
-	void lapis::LasIO::_readBytes(T* ptr)
+	inline void lapis::LasIO::_readBytes(T* ptr)
 	{
-		_ifs->read((char*)ptr, sizeof(T));
+        _readBuffer((char*)ptr, sizeof(T));
+	}
+
+	inline void LasIO::_readBuffer(char* buffer, size_t size)
+	{
+		if (size && !_ifs->read(buffer, static_cast<std::streamsize>(size))) {
+			throw InvalidLasFileException("Unexpected end of LAS/LAZ file or read error");
+		}
+	}
+	inline void LasIO::_checkFileRange(uint64_t offset, uint64_t length) const
+	{
+		if (offset > _fileSize || length > _fileSize - offset) {
+			throw InvalidLasFileException("LAS/LAZ record extends beyond end of file");
+		}
 	}
 }
 #endif

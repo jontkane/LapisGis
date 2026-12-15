@@ -45,6 +45,8 @@ namespace lapis {
 		}
 		virtual bool isFiltered(const CurrentLasPoint& p) = 0;
 		lasfilterpriority priority;
+
+        virtual ~LasFilter() = default;
 	};
 
 	class LasFilterFirstReturns : public LasFilter {
@@ -151,6 +153,7 @@ namespace lapis {
 	public:
 		LasFilterPolygon(const Polygon& g) : _p(g) {
 			priority = lasfilterpriority::high;
+			_p.boundingBox(); //initialize the bounding box to avoid race conditions
         }
 		bool isFiltered(const CurrentLasPoint& p) override {
 			if (!_p.boundingBox().contains(p.x(), p.y())) {
@@ -167,6 +170,7 @@ namespace lapis {
 	public:
 		LasFilterMultiPolygon(const MultiPolygon& g) : _p(g) {
 			priority = lasfilterpriority::high;
+            _p.boundingBox(); //initialize the bounding box to avoid race conditions
         }
 		bool isFiltered(const CurrentLasPoint& p) override {
 			if (!_p.boundingBox().contains(p.x(), p.y())) {

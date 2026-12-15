@@ -100,7 +100,7 @@ namespace lapis {
 	}
 
 	TEST(CoordRefTest, wktRoundTrip) {
-		using WktGetter = const std::string(CoordRef::*)() const;
+		using WktGetter = std::string(CoordRef::*)() const;
 
 		const std::vector<std::pair<std::string, WktGetter>> formats = {
 			{ "Pretty", &CoordRef::getPrettyWKT },

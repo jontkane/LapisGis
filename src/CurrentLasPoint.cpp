@@ -7,12 +7,14 @@ namespace lapis {
 
 		_las = LasIO(file);
 
-		_buffer.resize((size_t)_las.header.PointLength + 256);
+		_buffer.resize((size_t)_las.header.PointLength);
 
 		_setFromLasIO(_las);
 		_nPoints = _las.header.NumberOfPoints();
 
 		_ispoint14 = _las.header.PointFormat() >= 6;
+
+		_versionMinor = _las.header.VersionMinor;
 
 		_currentPoint = 0;
 		_updateXYZ();

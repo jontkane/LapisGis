@@ -2,8 +2,9 @@ file(GLOB LAPISGIS_TEST_SOURCES
 	${LAPISGIS_DIR}/src/test/*.hpp
 	${LAPISGIS_DIR}/src/test/*.cpp)
 
-add_compile_definitions(LAPISGISTESTFILES="${LAPISGIS_DIR}/src/test/testfiles/")
 add_executable(LapisGis_test ${LAPISGIS_TEST_SOURCES})
+target_compile_definitions(LapisGis_test PRIVATE LAPISGISTESTFILES="${LAPISGIS_DIR}/src/test/testfiles/")
+
 find_package(GTest REQUIRED)
 target_include_directories(LapisGis_test PRIVATE ${LAPISGIS_EXTERNAL_INCLUDES})
 target_link_libraries(LapisGis_test PRIVATE ${LAPISGIS_EXTERNAL_LINKS})

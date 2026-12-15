@@ -30,10 +30,7 @@ namespace lapis {
 		//Otherwise, the contexts may be different
 		ThreadSafeSharedPJ(PJ* master);
 
-		PJ* get();
-		const PJ* get() const;
-		bool equals(const ThreadSafeSharedPJ& other) const;
-		size_t hash() const;
+		PJ* get() const;
 
 		PJ* operator->();
 		const PJ* operator->() const;
@@ -49,23 +46,13 @@ namespace lapis {
 		mutable std::shared_ptr<std::shared_mutex> _mapMutex;
 		mutable std::shared_ptr<std::unordered_map<std::thread::id, SharedPJ>> _threadMap;
 
-		mutable std::shared_ptr<std::mutex> _cacheMutex;
-		struct WktHash {
-			mutable std::string wkt;
-			mutable size_t hash = 0;
-			mutable bool valid = false;
-		};
-		std::shared_ptr<WktHash> _wktCache = std::make_shared<WktHash>();
-
-		void _makeValidCache() const;
-
 		inline static std::atomic<std::uint64_t> _nextId{ 1 };
 		std::uint64_t _id = _nextId.fetch_add(1, std::memory_order_relaxed);
 	};
 
 	ThreadSafeSharedPJ projCreateWrapper(const std::string& s);
-	ThreadSafeSharedPJ projCrsToCrsWrapper(ThreadSafeSharedPJ from, ThreadSafeSharedPJ to);
-	ThreadSafeSharedPJ getSubCrs(const ThreadSafeSharedPJ base, int index);
+	ThreadSafeSharedPJ projCrsToCrsWrapper(const ThreadSafeSharedPJ& from, const ThreadSafeSharedPJ& to);
+	ThreadSafeSharedPJ getSubCrs(const ThreadSafeSharedPJ& base, int index);
 
 	ThreadSafeSharedPJ sharedPJFromOSR(const OGRSpatialReference& osr);
 
@@ -75,6 +62,8 @@ namespace lapis {
 	public:
 		PJIdentifyWrapper(const ThreadSafeSharedPJ& p, const std::string& auth = "EPSG");
 		~PJIdentifyWrapper();
+		PJIdentifyWrapper(const PJIdentifyWrapper&) = delete;
+		PJIdentifyWrapper& operator=(const PJIdentifyWrapper&) = delete;
 
 		const int* getConfidence() const;
 		const PJ_OBJ_LIST* getObjList() const;

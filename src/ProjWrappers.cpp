@@ -55,7 +55,7 @@ namespace lapis {
 	{
 		return ThreadSafeSharedPJ(proj_create(ProjContextByThread::get(), s.c_str()));
 	}
-	ThreadSafeSharedPJ projCrsToCrsWrapper(ThreadSafeSharedPJ from, ThreadSafeSharedPJ to)
+	ThreadSafeSharedPJ projCrsToCrsWrapper(const ThreadSafeSharedPJ& from, const ThreadSafeSharedPJ& to)
 	{
 		//static const char* ballpark = "ALLOW_BALLPARK=YES";
         //static const char* options[2] = { ballpark, nullptr };
@@ -69,7 +69,7 @@ namespace lapis {
 		}
 		return out;
 	}
-	ThreadSafeSharedPJ getSubCrs(const ThreadSafeSharedPJ base, int index)
+	ThreadSafeSharedPJ getSubCrs(const ThreadSafeSharedPJ& base, int index)
 	{
 		return ThreadSafeSharedPJ(
 			proj_crs_get_sub_crs(ProjContextByThread::get(), base.get(), index)
@@ -78,6 +78,9 @@ namespace lapis {
 	ThreadSafeSharedPJ sharedPJFromOSR(const OGRSpatialReference& osr)
 	{
 		UniqueGdalString wgs = exportToWktWrapper(osr);
+		if (!wgs) {
+			return ThreadSafeSharedPJ();
+		}
 		return projCreateWrapper(wgs.get());
 	}
 	ThreadSafeSharedPJ getHorizontalCrs(const ThreadSafeSharedPJ& crs)
@@ -221,39 +224,14 @@ namespace lapis {
         _master = SharedPJ();
         _threadMap = std::make_shared<std::unordered_map<std::thread::id, SharedPJ>>();
         _mapMutex = std::make_shared<std::shared_mutex>();
-        _cacheMutex = std::make_shared<std::mutex>();
-        _wktCache = std::make_shared<WktHash>();
 	}
 	ThreadSafeSharedPJ::ThreadSafeSharedPJ(PJ* master)
 	{
         _master = makeSharedPJ(master);
         _threadMap = std::make_shared<std::unordered_map<std::thread::id, SharedPJ>>();
         _mapMutex = std::make_shared<std::shared_mutex>();
-        _cacheMutex = std::make_shared<std::mutex>();
-        _wktCache = std::make_shared<WktHash>();
 	}
-	PJ* ThreadSafeSharedPJ::get()
-	{
-        if (!_master) {
-            return nullptr;
-        }
-        std::thread::id thisthread = std::this_thread::get_id();
-
-		{
-            std::shared_lock<std::shared_mutex> lock{ *_mapMutex };
-			auto it = _threadMap->find(thisthread);
-			if (it != _threadMap->end()) {
-				return it->second.get();
-			}
-		}
-
-        std::unique_lock<std::shared_mutex> lock{ *_mapMutex };
-        if (!_threadMap->count(thisthread)) {
-            _threadMap->emplace(thisthread, makeSharedPJ(proj_clone(ProjContextByThread::get(), _master.get())));
-        }
-        return _threadMap->at(thisthread).get();
-	}
-	const PJ* ThreadSafeSharedPJ::get() const
+	PJ* ThreadSafeSharedPJ::get() const
 	{
         if (!_master) {
             return nullptr;
@@ -272,23 +250,6 @@ namespace lapis {
 			_threadMap->emplace(thisthread, makeSharedPJ(proj_clone(ProjContextByThread::get(), _master.get())));
 		}
 		return _threadMap->at(thisthread).get();
-	}
-	bool ThreadSafeSharedPJ::equals(const ThreadSafeSharedPJ& other) const
-	{
-        if (_wktCache->valid && other._wktCache->valid) {
-            return _wktCache->hash == other._wktCache->hash;
-        }
-		_makeValidCache();
-        other._makeValidCache();
-        return _wktCache->hash == other._wktCache->hash;
-	}
-	size_t ThreadSafeSharedPJ::hash() const
-	{
-        if (_wktCache->valid) {
-            return _wktCache->hash;
-        }
-		_makeValidCache();        
-        return _wktCache->hash;
 	}
 	PJ* ThreadSafeSharedPJ::operator->()
 	{
@@ -315,22 +276,5 @@ namespace lapis {
 	}
 	bool ThreadSafeSharedPJ::empty() const noexcept {
 		return !_master;
-	}
-	void ThreadSafeSharedPJ::_makeValidCache() const
-	{
-        std::scoped_lock lock{ *_cacheMutex };
-        if (_wktCache->valid) {
-            return;
-        }
-        const PJ* pj = get();
-		std::string wkt;
-		if (!pj) {
-			wkt = "";
-		}
-		else {
-			wkt = proj_as_wkt(ProjContextByThread::get(), pj, PJ_WKT2_2019, nullptr);
-		}
-		_wktCache->hash = std::hash<std::string>()(wkt);
-		_wktCache->valid = true;
 	}
 }

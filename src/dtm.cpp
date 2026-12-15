@@ -52,10 +52,19 @@ namespace lapis {
             h.rotation != 0 || h.dataType < 0 || h.dataType > 3)
             throw std::runtime_error("Invalid or unsupported DTM header: " + filename);
 
-        const std::uint64_t expected = headerSize + std::uint64_t(h.rows) * h.cols * h.bytesPerSample();
         f.seekg(0, std::ios::end);
-        if (f.tellg() < 0 || std::uint64_t(f.tellg()) < expected)
-            throw std::runtime_error("Truncated DTM raster: " + filename);
+        auto end = f.tellg();
+
+        if (end < 0 || static_cast<uint64_t>(end) < headerSize) {
+            throw InvalidRasterFileException("Truncated DTM raster: " + filename);
+        }
+
+        uint64_t available = static_cast<uint64_t>(end) - headerSize;
+        uint64_t cells = static_cast<uint64_t>(h.rows) * h.cols;
+
+        if (cells > available / h.bytesPerSample()) {
+            throw InvalidRasterFileException("Truncated DTM raster: " + filename);
+        }
 
         return h;
     }
@@ -71,7 +80,9 @@ namespace lapis {
     bool isDtmFile(const std::string& s) {
         namespace fs = std::filesystem;
         if (!fs::exists(s) || !fs::is_regular_file(s)) return false;
-        if (fs::path(s).extension() != ".dtm") return false;
+        std::string extlower = fs::path(s).extension().string();
+        std::transform(extlower.begin(), extlower.end(), extlower.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (extlower != ".dtm") return false;
         return true;
     }
 }

@@ -5,7 +5,6 @@
 #include"gis_pch.hpp"
 #include"GisExceptions.hpp"
 #include"extent.hpp"
-#include"QuadExtent.hpp"
 #include"dtm.hpp"
 
 
@@ -20,10 +19,23 @@ namespace lapis {
 	public:
 
 		struct RowColExtent {
-			rowcol_t minrow, maxrow, mincol, maxcol;
-			RowColExtent(const rowcol_t minrow, const rowcol_t maxrow, const rowcol_t mincol, const rowcol_t maxcol) :
-				minrow(minrow), maxrow(maxrow), mincol(mincol), maxcol(maxcol) {}
+			rowcol_t minrow = 0;
+			rowcol_t maxrow = -1;
+			rowcol_t mincol = 0;
+			rowcol_t maxcol = -1;
+
+			RowColExtent(
+				rowcol_t minrow, rowcol_t maxrow,
+				rowcol_t mincol, rowcol_t maxcol
+			) :
+				minrow(minrow), maxrow(maxrow),
+				mincol(mincol), maxcol(maxcol) {}
+
 			RowColExtent() = default;
+
+			bool empty() const {
+				return maxrow < minrow || maxcol < mincol;
+			}
 		};
 
 		//default construct. Extent is a single point at the origin; xres and yres are 1
@@ -102,7 +114,11 @@ namespace lapis {
 		cell_t cellFromXY(const coord_t x, const coord_t y) const {
 			_checkX(x);
 			_checkY(y);
-			return cellFromRowColUnsafe(rowFromYUnsafe(y), colFromXUnsafe(x));
+            rowcol_t row = rowFromYUnsafe(y);
+			_checkRow(row);
+            rowcol_t col = colFromXUnsafe(x);
+			_checkCol(col);
+			return cellFromRowColUnsafe(row, col);
 		}
 		rowcol_t rowFromCell(const cell_t cell) const {
 			_checkCell(cell);
@@ -139,42 +155,68 @@ namespace lapis {
 
 		//these versions of the functions don't bother checking if the input data is valid
 		cell_t cellFromRowColUnsafe(const rowcol_t row, const rowcol_t col) const {
+#ifdef LAPIS_CHECK_BOUNDS
+			_checkRow(row);
+			_checkCol(col);
+#endif
 			cell_t cell = col + (cell_t)(_ncol)*row;
 			return cell;
 		}
 		rowcol_t rowFromYUnsafe(const coord_t y) const {
+#ifdef LAPIS_CHECK_BOUNDS
+			_checkY(y);
+#endif
 			rowcol_t out = (rowcol_t)((_ymax - y) / _yres);
-			if (y == _ymin) {
-				return _nrow - 1;
-			}
-			return out;
+            return std::min(out, _nrow - 1);
 		}
 		rowcol_t colFromXUnsafe(const coord_t x) const {
+#ifdef LAPIS_CHECK_BOUNDS
+			_checkX(x);
+#endif
 			rowcol_t out = (rowcol_t)((x - _xmin) / _xres);
-			if (x == _xmax) {
-				return _ncol - 1;
-			}
-			return out;
+			return std::min(out, _ncol - 1);
 		}
 		rowcol_t rowFromCellUnsafe(const cell_t cell) const {
+#ifdef LAPIS_CHECK_BOUNDS
+			_checkCell(cell);
+#endif
 			return (rowcol_t)(cell / _ncol);
 		}
 		rowcol_t colFromCellUnsafe(const cell_t cell) const {
+#ifdef LAPIS_CHECK_BOUNDS
+			_checkCell(cell);
+#endif
 			return cell % _ncol;
 		}
 		coord_t xFromColUnsafe(const rowcol_t col) const {
+#ifdef LAPIS_CHECK_BOUNDS
+            _checkCol(col);
+#endif
 			return _xmin + _xres * col + (_xres / 2);
 		}
 		coord_t yFromRowUnsafe(const rowcol_t row) const {
+#ifdef LAPIS_CHECK_BOUNDS
+            _checkRow(row);
+#endif
 			return _ymax - _yres * row - (_yres / 2);
 		}
 		cell_t cellFromXYUnsafe(const coord_t x, const coord_t y) const {
+#ifdef LAPIS_CHECK_BOUNDS
+            _checkX(x);
+            _checkY(y);
+#endif
 			return cellFromRowColUnsafe(rowFromYUnsafe(y), colFromXUnsafe(x));
 		}
 		coord_t xFromCellUnsafe(const cell_t cell) const {
+#ifdef LAPIS_CHECK_BOUNDS
+            _checkCell(cell);
+#endif
 			return xFromColUnsafe(colFromCellUnsafe(cell));
 		}
 		coord_t yFromCellUnsafe(const cell_t cell) const {
+#ifdef LAPIS_CHECK_BOUNDS
+            _checkCell(cell);
+#endif
 			return yFromRowUnsafe(rowFromCellUnsafe(cell));
 		}
 
@@ -185,9 +227,6 @@ namespace lapis {
 		//If snap is ll, all four values will round down
 		Extent alignExtent(const Extent& e, const SnapType snap) const;
 
-		//Returns a list of cells which fall inside the given extent, after aligning with the given snaptype
-		std::vector<cell_t> cellsFromExtent(const Extent& e, const SnapType snap) const;
-
 		//Returns the extent of the cell with the given index
 		Extent extentFromCell(const cell_t cell) const {
 			coord_t x = xFromCell(cell);
@@ -195,12 +234,10 @@ namespace lapis {
 			return Extent(x - xres() / 2, x + xres() / 2, y - yres() / 2, y + yres() / 2, crs());
 		}
 
-		//Checks whether two alignments are "the same", in a slightly more permissive way than operator==.
-		//In particular, operator== requires them to have the same CRS. This function only requires them to have consistent CRS (so, one may be empty).
-		bool isSameAlignment(const Alignment& a) const;
-
 		//Checks whether two alignments are consistent; that is, have the same cellsize, origin, and a consistent crs
 		bool consistentAlignment(const Alignment& a) const;
+
+		bool isSameAlignment(const Alignment& a) const;
 
 		//Returns the minimum and maximum row and column numbers that fall within the given extent, after aligning with the given snaptype
 		RowColExtent rowColExtent(const Extent& e, SnapType snap) const;
@@ -215,27 +252,31 @@ namespace lapis {
 
 		//These functions just throw if the given values are outside the bounds of the alignment
 		void _checkX(const coord_t x) const {
-			if (x<xmin() || x>xmax()) {
-				throw OutsideExtentException("X outside extent");
+			if (!(x >= xmin() && x <= xmax())) {
+				throw OutsideExtentException(
+					"X outside extent"
+				);
 			}
 		}
 		void _checkY(const coord_t y) const {
-			if (y<ymin() || y>ymax()) {
-				throw OutsideExtentException("Y outside extent");
+			if (!(y >= ymin() && y <= ymax())) {
+				throw OutsideExtentException(
+					"Y outside extent"
+				);
 			}
 		}
 		void _checkRow(const rowcol_t row) const {
-			if (row < 0 || row >= nrow()) {
+			if (row < 0 || row >= nrow() || _nrow <= 0) {
 				throw OutsideExtentException("Row outside extent");
 			}
 		}
 		void _checkCol(const rowcol_t col) const {
-			if (col < 0 || col >= ncol()) {
+			if (col < 0 || col >= ncol() || _ncol <= 0) {
 				throw OutsideExtentException("Col outside extent");
 			}
 		}
 		void _checkCell(const cell_t cell) const {
-			if (cell < 0 || cell >= ncell()) {
+			if (cell < 0 || cell >= ncell() || ncell() <= 0) {
 				throw OutsideExtentException("Cell outside extent");
 			}
 		}
@@ -245,75 +286,77 @@ namespace lapis {
 	public:
 		class iterator {
 		public:
-			iterator() : parent(nullptr), isEnd(true), row(-1), col(-1), rc() {}
-			iterator(const CellIterator& parent) : parent(&parent), isEnd(false) {
-				rc = parent._a.rowColExtent(parent._e, SnapType::near);
-				row = rc.minrow;
-				col = rc.mincol;
-			}
-			bool operator!=(const iterator& other) {
-				if (other.isEnd) {
-					return !isEnd;
+			iterator() = default;
+
+			iterator(const CellIterator& parent)
+				: parent(&parent),
+				row(parent._rc.minrow),
+				col(parent._rc.mincol),
+				isEnd(parent._rc.empty())
+			{}
+
+			bool operator!=(const iterator& other) const {
+				if (isEnd || other.isEnd) {
+					return isEnd != other.isEnd;
 				}
-				if (isEnd) {
-					return !other.isEnd;
-				}
-				return row != other.row || col != other.col;
+
+				return parent != other.parent ||
+					row != other.row ||
+					col != other.col;
 			}
+
 			iterator& operator++() {
 				++col;
-				if (col > rc.maxcol) {
-					col = rc.mincol;
+
+				if (col > parent->_rc.maxcol) {
+					col = parent->_rc.mincol;
 					++row;
 				}
-				if (row > rc.maxrow) {
+
+				if (row > parent->_rc.maxrow) {
 					isEnd = true;
 				}
+
 				return *this;
 			}
-			cell_t operator*() {
-				return parent->_a.cellFromRowColUnsafe(row, col);
+
+			cell_t operator*() const {
+				return parent->_a.cellFromRowColUnsafe(
+					row, col
+				);
 			}
 
 		private:
-			Alignment::RowColExtent rc;
-			const CellIterator* parent;
-			rowcol_t row, col;
-			bool isEnd;
+			const CellIterator* parent = nullptr;
+			rowcol_t row = -1;
+			rowcol_t col = -1;
+			bool isEnd = true;
 		};
 
-		CellIterator(Alignment a, Extent e, SnapType snap) : _a(a) {
-			Extent snapE = a.alignExtent(e, snap);
-			if (snapE.overlaps(a)) {
-				_e = cropExtent(snapE, a);
-				hasAnyCells = true;
-			}
-			else {
-				hasAnyCells = false;
-				_e = Extent();
-			}
-		}
-		CellIterator(Alignment a) : CellIterator(a, a, SnapType::near) {}
-		iterator begin() {
-			if (!hasAnyCells) {
-				return end();
-			}
-			auto closeEnough = [](coord_t a, coord_t b, coord_t res)->bool {
-				return std::abs(a - b) < (res / 3.);
-			};
-			if (closeEnough(_e.xmin(),_e.xmax(),_a.xres()) || closeEnough(_e.ymin(),_e.ymax(),_a.yres())) {
-				return end();
-			}
+		CellIterator(
+			const Alignment& a,
+			const Extent& e,
+			SnapType snap
+		) :
+			_a(a),
+			_rc(a.rowColExtent(e, snap))
+		{}
+
+		CellIterator(const Alignment& a)
+			: CellIterator(a, a, SnapType::near)
+		{}
+
+		iterator begin() const {
 			return iterator(*this);
 		}
-		iterator end() {
+
+		iterator end() const {
 			return iterator();
 		}
 
 	private:
-		bool hasAnyCells = true;
 		Alignment _a;
-		Extent _e;
+		Alignment::RowColExtent _rc;
 	};
 
 	inline std::ostream& operator<<(std::ostream& os, const Alignment& a) {

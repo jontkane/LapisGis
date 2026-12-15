@@ -175,12 +175,12 @@ namespace lapis {
 
     template<UnitType TYPE>
 	inline double SpecificUnit<TYPE>::convertOneToThis(double value, const SpecificUnit<TYPE>& sourceUnits) const {
-        return value * sourceUnits._convToSI / _convToSI;
+		return Unit::convertOneToThis(value, sourceUnits);
     }
 
     template<UnitType TYPE>
 	inline double SpecificUnit<TYPE>::convertOneFromThis(double value, const SpecificUnit<TYPE>& destUnits) const {
-		return value * _convToSI / destUnits._convToSI;
+		return Unit::convertOneFromThis(value, destUnits);
     }
 
     template<UnitType TYPE>
@@ -203,9 +203,9 @@ namespace lapis {
 		}
 	}
 
-    template<UnitType TYPE>
+	template<UnitType TYPE>
 	inline bool SpecificUnit<TYPE>::isConsistent(const SpecificUnit<TYPE>& other) const {
-		return isUnknown() || other.isUnknown() || std::abs(_convToSI - other._convToSI) < LAPIS_EPSILON;
+		return Unit::isConsistent(other);
 	}
 
 	template<class T>
