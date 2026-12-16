@@ -6,6 +6,7 @@
 #include"GDALWrappers.hpp"
 #include"lasio.hpp"
 #include"Unit.hpp"
+#include"dtm.hpp"
 
 
 namespace lapis {
@@ -22,14 +23,12 @@ namespace lapis {
 		CoordRef(const ThreadSafeSharedPJ& pj);
 		CoordRef(const LasIO& las);
 		CoordRef(const OGRSpatialReference* osr);
+		CoordRef(const DtmHeader& dtm);
 
-		const std::string getPrettyWKT() const;
-
-		const std::string getCompleteWKT() const;
-
-		const std::string getSingleLineWKT() const;
-
-		const std::string getShortName() const;
+		std::string getPrettyWKT() const;
+		std::string getCompleteWKT() const;
+		std::string getSingleLineWKT() const;
+		std::string getShortName() const;
 
 		//returns whether or not this projection is defined
 		bool isEmpty() const;
@@ -72,10 +71,8 @@ namespace lapis {
 		//returns the CoordRef defined by the epsg code getEPSG identifies, or a copy of this coordref if that doesn't exist
 		CoordRef getCleanEPSG() const;
 
-		PJ* getPtr();
-		const PJ* getPtr() const;
+		PJ* getPtr() const;
 
-		ThreadSafeSharedPJ& getSharedPtr();
 		const ThreadSafeSharedPJ& getSharedPtr() const;
 
         OGRSpatialReference* gdalSpatialRef() const;
@@ -95,10 +92,12 @@ namespace lapis {
 		LinearUnit _inferZUnits();
 
 		struct GdalCache {
-			mutable std::mutex mut;
-            mutable SharedOGRSpatialRef spatialRef = nullptr;
+			mutable std::once_flag initFlag;
+			mutable SharedOGRSpatialRef spatialRef = nullptr;
 		};
         mutable std::shared_ptr<GdalCache> _gdalCache = std::make_shared<GdalCache>();
+
+        static ThreadSafeSharedPJ _internPJ(const ThreadSafeSharedPJ& p);
 	};
 
 	class CoordRefComparator {

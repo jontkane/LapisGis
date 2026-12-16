@@ -4,32 +4,46 @@
 
 #include"cropview.hpp"
 #include"vector.hpp"
+#include"Unit.hpp"
 
 namespace lapis {
 
 #ifdef near
 #undef near
 #endif
+	namespace {
+		//a helper function for optional arithmetic
+		//you pass in a function and arguments that support .value() and .has_value()
+		//if all of the arguments have values, the function is called on the values
+		//otherwise, it returns std::nullopt
+		template<class F, class... ARGS>
+		auto ifValid(F&& func, const ARGS&... args)
+			-> std::optional<std::remove_cvref_t<
+			decltype(func(args.value()...))>>
+		{
+			if ((args.has_value() && ...)) {
+				return func(args.value()...);
+			}
+
+			return std::nullopt;
+		}
+	}
 
 	//more optimized versions of aggregate for the calls which get made the most
 	template<class T>
 	inline Raster<T> aggregateSum(const Raster<T>& r, const Alignment& a) {
 		Raster<T> out{ a };
-		for (cell_t bigCell : CellIterator(a, r,SnapType::out)) {
+		for (cell_t bigCell : CellIterator(a, r, SnapType::out)) {
 			Extent e = a.extentFromCell(bigCell);
+			auto outv = out[bigCell];
+
 			for (cell_t smallCell : CellIterator(r, e, SnapType::near)) {
 				if (r[smallCell].has_value()) {
-					out[bigCell].value() += r[smallCell].value();
+					outv.value() += r[smallCell].value();
+					outv.has_value() = true;
 				}
 			}
 		}
-
-		for (cell_t cell : CellIterator(a)) {
-			if (out[cell].value() != 0) {
-				out[cell].has_value() = true;
-			}
-		}
-
 		return out;
 	}
 
@@ -75,7 +89,7 @@ namespace lapis {
 	}
 
 	template<class OUTPUT, class INPUT>
-	using ViewFunc = std::function<const xtl::xoptional<OUTPUT>(const CropView<INPUT>&)>;
+	using ViewFunc = std::function<const std::optional<OUTPUT>(const CropView<INPUT>&)>;
 
 	template<class OUTPUT, class INPUT>
 	inline Raster<OUTPUT> aggregate(const Raster<INPUT>& r, const Alignment& a, ViewFunc<OUTPUT, INPUT> f) {
@@ -87,9 +101,8 @@ namespace lapis {
 				Raster<INPUT>* po = const_cast<Raster<INPUT>*>(&r); //I promise I'm not actually going to modify it; forgive this const_cast
 				const CropView<INPUT> cv{ po, e, SnapType::near }; //see, I even made the view const
 
-				auto v = f(cv);
-				out[cell].has_value() = v.has_value();
-				out[cell].value() = v.value();
+				std::optional<OUTPUT> v = f(cv);
+				out[cell] = v;
 			}
 			catch (OutsideExtentException e) {
 				continue; //This can happen due to floating point inaccuracies
@@ -113,15 +126,14 @@ namespace lapis {
 			Raster<INPUT>* po = const_cast<Raster<INPUT>*>(&r);
 			const CropView<INPUT> cv{ po,e,SnapType::near };
 
-			auto v = f(cv);
-			out[cell].has_value() = v.has_value();
-			out[cell].value() = v.value();
+			std::optional<OUTPUT> v = f(cv);
+			out[cell] = v;
 		}
 		return out;
 	}
 
 	template<class OUTPUT, class INPUT>
-	xtl::xoptional<OUTPUT> viewMax(const CropView<INPUT>& in) {
+	std::optional<OUTPUT> viewMax(const CropView<INPUT>& in) {
 		bool hasvalue = false;
 		OUTPUT value = std::numeric_limits<OUTPUT>::lowest();
 
@@ -131,11 +143,11 @@ namespace lapis {
 				value = std::max(value, (OUTPUT)in[cell].value());
 			}
 		}
-		return xtl::xoptional<OUTPUT>(value, hasvalue);
+		return hasvalue ? std::optional<OUTPUT>(value) : std::nullopt;
 	}
 
 	template<class OUTPUT, class INPUT>
-	xtl::xoptional<OUTPUT> viewMean(const CropView<INPUT>& in) {
+	std::optional<OUTPUT> viewMean(const CropView<INPUT>& in) {
 		OUTPUT numerator = 0;
 		OUTPUT denominator = 0;
 		for (cell_t cell = 0; cell < in.ncell(); ++cell) {
@@ -145,19 +157,19 @@ namespace lapis {
 			}
 		}
 		if (denominator) {
-			return xtl::xoptional<OUTPUT>(numerator / denominator);
+			return std::optional<OUTPUT>(numerator / denominator);
 		}
-		return xtl::missing<OUTPUT>();
+		return std::nullopt;
 	}
 
 	template<class OUTPUT, class INPUT>
-	xtl::xoptional<OUTPUT> viewStdDev(const CropView<INPUT>& in) {
+	std::optional<OUTPUT> viewStdDev(const CropView<INPUT>& in) {
 		//not calculating the mean twice is a potential optimization if it matters
-		xtl::xoptional<OUTPUT> mean = viewMean<OUTPUT, INPUT>(in);
+		std::optional<OUTPUT> mean = viewMean<OUTPUT, INPUT>(in);
 		OUTPUT denominator = 0;
 		OUTPUT numerator = 0;
 		if (!mean.has_value()) {
-			return xtl::missing<OUTPUT>();
+			return std::nullopt;
 		}
 		for (cell_t cell = 0; cell < in.ncell(); ++cell) {
 			if (in[cell].has_value()) {
@@ -166,138 +178,120 @@ namespace lapis {
 				numerator += temp * temp;
 			}
 		}
-		return xtl::xoptional<OUTPUT>(std::sqrt(numerator / denominator));
+		return std::optional<OUTPUT>(std::sqrt(numerator / denominator));
 	}
 
+	//This function is a *factory*
+	//calling it with a LinearUnitConverter will return a function suitable for focal
+	//the unit converter is for whent he raster's value units do not match its horizontal crs
 	template<class OUTPUT, class INPUT>
-	xtl::xoptional<OUTPUT> viewRumple(const CropView<INPUT>& in) {
-		OUTPUT sum = 0;
-		OUTPUT nTriangle = 0;
+	ViewFunc<OUTPUT, INPUT> viewRumple(const LinearUnitConverter& zToXY) {
+		return [zFactor = zToXY(1.)](const CropView<INPUT>& in) -> std::optional<OUTPUT> {
+			const double xFactor = zFactor / in.xres();
+			const double yFactor = zFactor / in.yres();
+			double sum = 0.;
+			size_t nTriangle = 0;
+			for (rowcol_t row = 1; row < in.nrow(); ++row) {
+				for (rowcol_t col = 1; col < in.ncol(); ++col) {
+					auto lr = in.atRCUnsafe(row, col);
+					auto ll = in.atRCUnsafe(row, col - 1);
+					auto ur = in.atRCUnsafe(row - 1, col);
+					auto ul = in.atRCUnsafe(row - 1, col - 1);
+					double numerator = 0.;
+					int denominator = 0;
+					auto runningSum = [&](const auto& v) {
+						if (v.has_value()) {
+							numerator += static_cast<double>(v.value());
+							++denominator;
+						}
+						};
+					runningSum(lr);
+					runningSum(ll);
+					runningSum(ur);
+					runningSum(ul);
+					if (denominator < 2) continue;
+					const double mid = numerator / denominator;
 
-		//the idea here is to interpolate the height at the intersection between cells
-		//then draw isoceles right triangles with the hypotenuse going between adjacent cell centers and the opposite point at a cell intersection
-		
-
-		for (rowcol_t row = 1; row < in.nrow(); ++row) {
-			for (rowcol_t col = 1; col < in.ncol(); ++col) {
-				auto lr = in.atRCUnsafe(row, col);
-				auto ll = in.atRCUnsafe(row, col - 1);
-				auto ur = in.atRCUnsafe(row - 1, col);
-				auto ul = in.atRCUnsafe(row - 1, col - 1);
-
-				OUTPUT numerator = 0;
-				OUTPUT denominator = 0;
-				auto runningSum = [&](auto x) {
-					if (x.has_value()) {
-						denominator++;
-						numerator += (OUTPUT)x.value();
-					}
-				};
-
-				runningSum(lr);
-				runningSum(ll);
-				runningSum(ur);
-				runningSum(ul);
-
-				if (denominator == 0) {
-					continue;
+					auto triangleAreaRatio = [&](const auto& a, const auto& b,
+						double alongFactor, double acrossFactor) {
+							if (!a.has_value() || !b.has_value()) return;
+							const double za = static_cast<double>(a.value());
+							const double zb = static_cast<double>(b.value());
+							const double p = (zb - za) * alongFactor;
+							const double q = ((mid - za) + (mid - zb)) * acrossFactor;
+							sum += std::sqrt(1. + p * p + q * q);
+							++nTriangle;
+						};
+					triangleAreaRatio(ll, ul, yFactor, xFactor);
+					triangleAreaRatio(ll, lr, xFactor, yFactor);
+					triangleAreaRatio(ul, ur, xFactor, yFactor);
+					triangleAreaRatio(ur, lr, yFactor, xFactor);
 				}
-				OUTPUT mid = numerator / denominator;
-
-
-				//a and b are the heights of two cells, and mid is the interpolated height of one of the center intersections adjacent to them
-				//this calculates the ratio between the area of this triangle and its projection to the ground
-				auto triangleAreaRatio = [&](xtl::xoptional<INPUT> a, xtl::xoptional<INPUT> b, OUTPUT mid) {
-					if (!a.has_value() || !b.has_value()) {
-						return;
-					}
-					OUTPUT longdiff = (OUTPUT)a.value() - (OUTPUT)b.value();
-					OUTPUT middiff = (OUTPUT)a.value() - mid;
-
-					//the CSMs produced by lapis will always have equal xres and yres
-					//this formula doesn't look symmetric between a and b, but it actually is if you expand it out
-					//this version has slightly fewer calculations than the clearer version
-					//this was derived from the gram determinant, after a great deal of simplification
-					nTriangle++;
-					sum += (2.f / (OUTPUT)in.xres()) * std::sqrt(0.5f + middiff * middiff + longdiff * longdiff / 2.f - longdiff * middiff);
-				};
-				triangleAreaRatio(ll, ul, mid);
-				triangleAreaRatio(ll, lr, mid);
-				triangleAreaRatio(ul, ur, mid);
-				triangleAreaRatio(ur, lr, mid);
 			}
-		}
-
-		if (nTriangle == 0) {
-			return xtl::missing<OUTPUT>();
-		}
-		return sum / nTriangle;
+			if (nTriangle == 0) return std::nullopt;
+			return static_cast<OUTPUT>(sum / nTriangle);
+			};
 	}
 
 	template<class OUTPUT, class INPUT>
-	xtl::xoptional<OUTPUT> viewSum(const CropView<INPUT>& in) {
+	std::optional<OUTPUT> viewSum(const CropView<INPUT>& in) {
 		OUTPUT value = 0;
 		for (cell_t cell = 0; cell < in.ncell(); ++cell) {
 			if (in[cell].has_value()) {
 				value += (OUTPUT)in[cell].value();
 			}
 		}
-		return xtl::xoptional<OUTPUT>(value);
+		return std::optional<OUTPUT>(value);
 	}
 
 	template<class OUTPUT, class INPUT>
-	xtl::xoptional<OUTPUT> viewCount(const CropView<INPUT>& in) {
+	std::optional<OUTPUT> viewCount(const CropView<INPUT>& in) {
 		OUTPUT count = 0;
 		for (cell_t cell = 0; cell < in.ncell(); ++cell) {
 			if (in[cell].has_value()) {
 				count++;
 			}
 		}
-		return xtl::xoptional<OUTPUT>(count);
+		return std::optional<OUTPUT>(count);
 	}
 
 	//this function will not have the expected behavior unless the CropView is 3x3
 	template<class OUTPUT>
 	struct slopeComponents {
-		xtl::xoptional<OUTPUT> nsSlope, ewSlope;
+		std::optional<OUTPUT> nsSlope, ewSlope;
 	};
+	// Downhill gradient components, with elevations converted to XY units.
 	template<class OUTPUT, class INPUT>
-	inline slopeComponents<OUTPUT> getSlopeComponents(const CropView<INPUT>& in) {
+	inline slopeComponents<OUTPUT> getSlopeComponents(const CropView<INPUT>& in,
+		const LinearUnitConverter& zToXY) {
 		slopeComponents<OUTPUT> out;
-		if (in.ncell() < 9) {
-			out.nsSlope = xtl::missing<OUTPUT>();
-			out.ewSlope = xtl::missing<OUTPUT>();
-			return out;
-		}
+		if (in.nrow() != 3 || in.ncol() != 3) return out;
 		for (cell_t cell = 0; cell < in.ncell(); ++cell) {
-			if (!in[cell].has_value()) {
-				out.nsSlope = xtl::missing<OUTPUT>();
-				out.ewSlope = xtl::missing<OUTPUT>();
-				return out;
-			}
+			if (!in[cell].has_value()) return out;
 		}
-		out.nsSlope = (OUTPUT)((in[6].value() + 2 * in[7].value() + in[8].value() - in[0].value() - 2 * in[1].value() - in[2].value()) / (8. * in.yres()));
-		out.ewSlope = (OUTPUT)((in[0].value() + 2 * in[3].value() + in[6].value() - in[2].value() - 2 * in[5].value() - in[8].value()) / (8. * in.xres()));
+		auto z = [&](cell_t cell) { return static_cast<double>(in[cell].value()); };
+		// Form differences in double before weighting (including for unsigned INPUT).
+		out.nsSlope = static_cast<OUTPUT>(zToXY((z(6) - z(0)) + 2. * (z(7) - z(1)) + (z(8) - z(2))) / (8. * in.yres()));
+		out.ewSlope = static_cast<OUTPUT>(zToXY((z(0) - z(2)) + 2. * (z(3) - z(5)) + (z(6) - z(8))) / (8. * in.xres()));
 		return out;
 	}
 
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewSlopeRadians(const CropView<INPUT>& in) {
-		slopeComponents<OUTPUT> comp = getSlopeComponents<OUTPUT, INPUT>(in);
-		if (!comp.nsSlope.has_value()) {
-			return xtl::missing<OUTPUT>();
-		}
-		OUTPUT slopeProp = (OUTPUT)std::sqrt(comp.nsSlope.value() * comp.nsSlope.value() + comp.ewSlope.value() * comp.ewSlope.value());
-		return xtl::xoptional<OUTPUT>((OUTPUT)std::atan(slopeProp));
+	inline ViewFunc<OUTPUT, INPUT> viewSlopeRadians(const LinearUnitConverter& zToXY) {
+		return [zToXY](const CropView<INPUT>& in) -> std::optional<OUTPUT> {
+			const auto comp = getSlopeComponents<double>(in, zToXY);
+			if (!comp.nsSlope || !comp.ewSlope) return std::nullopt;
+			return static_cast<OUTPUT>(std::atan(std::hypot(*comp.nsSlope, *comp.ewSlope)));
+			};
 	}
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewAspectRadians(const CropView<INPUT>& in) {
-		slopeComponents<OUTPUT> comp = getSlopeComponents<OUTPUT, INPUT>(in);
+	inline std::optional<OUTPUT> viewAspectRadians(const CropView<INPUT>& in) {
+		auto comp = getSlopeComponents<double>(in, LinearUnitConverter{});
 		if (!comp.nsSlope.has_value()) {
-			return xtl::missing<OUTPUT>();
+			return std::nullopt;
 		}
-		OUTPUT ns = comp.nsSlope.value();
-		OUTPUT ew = comp.ewSlope.value();
+		double ns = comp.nsSlope.value();
+		double ew = comp.ewSlope.value();
 		if (ns > 0) {
 			if (ew > 0) {
 				return (OUTPUT)std::atan(ew / ns);
@@ -320,24 +314,28 @@ namespace lapis {
 				return (OUTPUT)(3.f * M_PI / 2.f);
 			}
 			else {
-				return xtl::missing<OUTPUT>();
+				return std::nullopt;
 			}
 		}
 	}
 
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewSlopeDegrees(const CropView<INPUT>& in) {
-		constexpr OUTPUT toDegrees = (OUTPUT)(360. / 2. / M_PI);
-		return viewSlopeRadians<OUTPUT, INPUT>(in) * toDegrees;
+	inline ViewFunc<OUTPUT, INPUT> viewSlopeDegrees(const LinearUnitConverter& zToXY) {
+		return [radians = viewSlopeRadians<double, INPUT>(zToXY)](const CropView<INPUT>& in) -> std::optional<OUTPUT> {
+			auto v = radians(in);
+			if (!v) return std::nullopt;
+			return static_cast<OUTPUT>(*v * (180. / M_PI));
+			};
 	}
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewAspectDegrees(const CropView<INPUT>& in) {
-		constexpr OUTPUT toDegrees = (OUTPUT)(360. / 2. / M_PI);
-		return viewAspectRadians<OUTPUT, INPUT>(in) * toDegrees;
+	inline std::optional<OUTPUT> viewAspectDegrees(const CropView<INPUT>& in) {
+		auto v = viewAspectRadians<double, INPUT>(in);
+		if (!v) return std::nullopt;
+		return static_cast<OUTPUT>(*v * (180. / M_PI));
 	}
 
 	/*
-	
+
 	The curvature formulas are taken from:
 	https://www.onestopgis.com/GIS-Theory-and-Techniques/Terrain-Mapping-and-Analysis/Terrain-Analysis-Surface-Curvature/2-Equation-for-Computing-Curvature.html
 	Variable names match that page
@@ -346,88 +344,109 @@ namespace lapis {
 
 	template<class T>
 	struct CurvatureTempVariables {
-		xtl::xoptional<T> D, E, F, G, H;
+		std::optional<T> D, E, F, G, H;
 	};
 
+	// Legacy Zevenbergen-Thorne derivatives; curvature remains in inverse XY
+	// map units (with the existing factor of 100), not necessarily inverse metres.
 	template<class OUTPUT, class INPUT>
-	CurvatureTempVariables<OUTPUT> calcCurveTempVars(const CropView<INPUT>& in) {
+	CurvatureTempVariables<OUTPUT> calcCurveTempVars(const CropView<INPUT>& in,
+		const LinearUnitConverter& zToXY) {
 		CurvatureTempVariables<OUTPUT> vars;
-#pragma warning(push)
-#pragma warning(disable : 4244)
-		vars.D = ((in[3] + in[5]) / 2. - in[4]) / (in.xres() * in.xres());
-		vars.E = ((in[1] + in[7]) / 2. - in[4]) / (in.yres() * in.yres());
-		vars.F = (-in[0] + in[2] + in[6] - in[8]) / (4 * in.xres() * in.yres());
-		vars.G = (-in[3] + in[5]) / (2 * in.xres());
-		vars.H = (in[1] - in[7]) / (2 * in.yres());
-#pragma warning(pop)
+		if (in.nrow() != 3 || in.ncol() != 3) return vars;
+		const double dx = in.xres(), dy = in.yres();
+		auto z = [&](cell_t i) { return static_cast<double>(in[i].value()); };
+		auto valid = [&](auto... i) { return (in[i].has_value() && ...); };
+		if (valid(3, 4, 5))
+			vars.D = static_cast<OUTPUT>(zToXY(((z(3) - z(4)) + (z(5) - z(4))) / 2.) / (dx * dx));
+		if (valid(1, 4, 7))
+			vars.E = static_cast<OUTPUT>(zToXY(((z(1) - z(4)) + (z(7) - z(4))) / 2.) / (dy * dy));
+		if (valid(0, 2, 6, 8))
+			vars.F = static_cast<OUTPUT>(zToXY((z(2) - z(0)) - (z(8) - z(6))) / (4. * dx * dy));
+		if (valid(3, 5))
+			vars.G = static_cast<OUTPUT>(zToXY(z(5) - z(3)) / (2. * dx));
+		if (valid(1, 7))
+			vars.H = static_cast<OUTPUT>(zToXY(z(1) - z(7)) / (2. * dy));
 		return vars;
 	}
 
-
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewCurvature(const CropView<INPUT>& in) {
-		if (in.ncell() < 9) {
-			return xtl::missing<OUTPUT>();
-		}
-		auto vars = calcCurveTempVars<OUTPUT, INPUT>(in);
-		return -200 * (vars.D + vars.E);
+	inline ViewFunc<OUTPUT, INPUT> viewCurvature(const LinearUnitConverter& zToXY) {
+		return [zToXY](const CropView<INPUT>& in) -> std::optional<OUTPUT> {
+			const auto v = calcCurveTempVars<double>(in, zToXY);
+			if (!v.D || !v.E) return std::nullopt;
+			return static_cast<OUTPUT>(-200. * (*v.D + *v.E));
+			};
 	}
 
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewProfileCurvature(const CropView<INPUT>& in) {
-		if (in.ncell() < 9) {
-			return xtl::missing<OUTPUT>();
-		}
-		auto vars = calcCurveTempVars<OUTPUT, INPUT>(in);
-		return -200 * (vars.D * vars.G * vars.G + vars.E * vars.H * vars.H + vars.F * vars.G * vars.H) / (vars.G * vars.G + vars.H * vars.H);
+	inline ViewFunc<OUTPUT, INPUT> viewProfileCurvature(const LinearUnitConverter& zToXY) {
+		return [zToXY](const CropView<INPUT>& in) -> std::optional<OUTPUT> {
+			const auto v = calcCurveTempVars<double>(in, zToXY);
+			if (!v.D || !v.E || !v.F || !v.G || !v.H) return std::nullopt;
+			const double g = *v.G, h = *v.H;
+			if (g == 0. && h == 0.) return std::nullopt;
+			const double norm = std::hypot(g, h);
+			const double p = g / norm, q = h / norm;
+			return static_cast<OUTPUT>(-200. * (*v.D * p * p + *v.E * q * q + *v.F * p * q));
+			};
 	}
 
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewPlanCurvature(const CropView<INPUT>& in) {
-		if (in.ncell() < 9) {
-			return xtl::missing<OUTPUT>();
-		}
-		auto vars = calcCurveTempVars<OUTPUT, INPUT>(in);
-		return 200 * (vars.D * vars.H * vars.H + vars.E * vars.G * vars.G - vars.F * vars.G * vars.H) / (vars.G * vars.G + vars.H * vars.H);
+	inline ViewFunc<OUTPUT, INPUT> viewPlanCurvature(const LinearUnitConverter& zToXY) {
+		return [zToXY](const CropView<INPUT>& in) -> std::optional<OUTPUT> {
+			const auto v = calcCurveTempVars<double>(in, zToXY);
+			if (!v.D || !v.E || !v.F || !v.G || !v.H) return std::nullopt;
+			const double g = *v.G, h = *v.H;
+			if (g == 0. && h == 0.) return std::nullopt;
+			const double norm = std::hypot(g, h);
+			const double p = g / norm, q = h / norm;
+			return static_cast<OUTPUT>(200. * (*v.D * q * q + *v.E * p * p - *v.F * p * q));
+			};
 	}
 
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewSRI(const CropView<INPUT>& in) {
-        const CoordTransform& toLonLat = CoordTransformFactory::getTransform(in.crs(), "EPSG:4326");
-		if (in.ncell() < 9) {
-			return xtl::missing<OUTPUT>();
-		}
-		try {
-			coord_t latitude = toLonLat.transformSingleXY(in.xFromCell(4), in.yFromCell(4)).y;
-			latitude = latitude / 180. * M_PI;
-			xtl::xoptional<OUTPUT> slope = viewSlopeRadians<OUTPUT, INPUT>(in);
-			xtl::xoptional<OUTPUT> aspect = viewAspectRadians<OUTPUT, INPUT>(in);
-			if (!slope.has_value()) {
-				return xtl::missing<OUTPUT>();
+	inline ViewFunc<OUTPUT, INPUT> viewSRI(const LinearUnitConverter& zToXY) {
+		return [slopeFunc = viewSlopeRadians<double, INPUT>(zToXY)](const CropView<INPUT>& in) -> std::optional<OUTPUT> {
+			if (in.nrow() != 3 || in.ncol() != 3) return std::nullopt;
+			auto slope = slopeFunc(in);
+			auto aspect = viewAspectRadians<double>(in);
+			if (!slope || !aspect) return std::nullopt;
+			try {
+				const CoordTransform& toLonLat = CoordTransformFactory::getTransform(in.crs(), "EPSG:4326");
+				const double latitude = toLonLat.transformSingleXY(in.xFromCell(4), in.yFromCell(4)).y * M_PI / 180.;
+				return static_cast<OUTPUT>(1 + std::cos(latitude) * std::cos(*slope)
+					+ std::sin(latitude) * std::sin(*slope) * std::cos(M_PI - *aspect));
 			}
-			if (!aspect.has_value()) {
-				return xtl::missing<OUTPUT>();
+			catch (...) {
+				return std::nullopt;
 			}
-			return xtl::xoptional<OUTPUT>(
-				(OUTPUT)(1 + std::cos(latitude) * std::cos(slope.value()) + std::sin(latitude) * std::sin(slope.value()) * std::cos(M_PI - aspect.value())));
-		}
-		catch (...) {
-			return xtl::missing<OUTPUT>();
-		}
+			};
 	}
 
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewTRI(const CropView<INPUT>& in) {
-		if (in.ncell() < 9) {
-			return xtl::missing<OUTPUT>();
+	inline std::optional<OUTPUT> viewTRI(const CropView<INPUT>& in) {
+		if (in.nrow() != 3 || in.ncol() != 3) {
+			return std::nullopt;
 		}
-		xtl::xoptional<OUTPUT> tri = (OUTPUT)0;
+		std::optional<OUTPUT> tri = (OUTPUT)0;
 #pragma warning(push)
 #pragma warning(disable : 4244)
+        auto triLambda = [&](auto incell, auto infour) {
+            return ((incell - infour) * (incell - infour));
+            };
 		for (cell_t cell : CellIterator(in)) {
-			tri += ((in[cell] - in[4]) * (in[cell] - in[4]));
+            std::optional<OUTPUT> temp = ifValid(triLambda, in[cell], in[4]);
+            if (temp.has_value()) {
+                tri.value() += temp.value();
+			}
+			else {
+				return std::nullopt;
+			}
 		}
 #pragma warning(pop)
+
+		//if the code reaches here, tri still has a value
 		tri.value() = (OUTPUT)std::sqrt(tri.value());
 		return tri;
 	}
@@ -440,14 +459,16 @@ namespace lapis {
 
 		std::vector<RowColOffset> out;
 
-		rowcol_t xRadius = (rowcol_t)(radius / a.xres());
-		rowcol_t yRadius = (rowcol_t)(radius / a.yres());
+		coord_t tolerance = (a.xres() + a.yres()) / 4;
+		coord_t outerRadius = radius + tolerance;
+		coord_t innerRadius = std::max(radius - tolerance, 0.);
 
-		coord_t maxdistSq = radius + (a.xres() + a.yres()) / 2;
-		maxdistSq *= maxdistSq;
-		coord_t mindistSq = radius - (a.xres() + a.yres()) / 2.;
-		mindistSq = std::max(mindistSq, 0.);
-		mindistSq *= mindistSq;
+		rowcol_t xRadius = (rowcol_t)(outerRadius / a.xres());
+		rowcol_t yRadius = (rowcol_t)(outerRadius / a.yres());
+
+		coord_t maxdistSq = outerRadius * outerRadius;
+		coord_t mindistSq = innerRadius * innerRadius;
+
 		for (rowcol_t row = -yRadius; row <= yRadius; ++row) {
 			for (rowcol_t col = -xRadius; col <= xRadius; ++col) {
 				coord_t xdistSq = col * a.xres();
@@ -504,61 +525,6 @@ namespace lapis {
 		return tpi;
 	}
 
-
-	//This function takes two rasters with the same origin and resolution. It modifies the first raster in the following ways:
-	//If one of its cells is nodata, and the corresponding cell in the new raster isn't, the value is replaced by the value in the new raster
-	//If both rasters have values in the same cell, the value is replaced by the value in the new raster *unless* it occurs on the outermost rows or columns
-	//The purpose of this function is to merge calculations from different CSM tiles; the assumption is that the values will be identical except in the buffer zone
-	//Where you want to use the value from the raster where it's more interior
-	template<class T>
-	inline void overlayInside(Raster<T>& base, const Raster<T>& over) {
-		CropView<T> view{ &base,over,SnapType::near };
-		if (view.ncell() != over.ncell()) {
-			throw AlignmentMismatchException("Alignment mismatch in overlayInside");
-		}
-
-		for (rowcol_t row = 0; row < view.nrow(); ++row) {
-			for (rowcol_t col = 0; col < view.ncol(); ++col) {
-				auto baseV = view.atRCUnsafe(row, col);
-				auto overV = over.atRCUnsafe(row, col);
-				if (overV.has_value() && !baseV.has_value()) {
-					baseV.has_value() = true;
-					baseV.value() = overV.value();
-					continue;
-				}
-				if (overV.has_value() && baseV.has_value() &&
-					row > 0 && row < view.nrow() - 1 &&
-					col > 0 && col < view.ncol() - 1) {
-					baseV.value() = overV.value();
-				}
-			}
-		}
-	}
-
-	template<class T>
-	inline void overlaySum(Raster<T>& base, const Raster<T>& over) {
-		CropView<T> view{ &base, over, SnapType::near };
-		if (view.ncell() != over.ncell()) {
-			throw AlignmentMismatchException("Alignment mismatch in overlaySum");
-		}
-
-		for (rowcol_t row = 0; row < view.nrow(); ++row) {
-			for (rowcol_t col = 0; col < view.ncol(); ++col) {
-				auto baseV = view.atRCUnsafe(row, col);
-				auto overV = over.atRCUnsafe(row, col);
-
-				if (overV.has_value() && !baseV.has_value()) {
-					baseV.has_value() = true;
-					baseV.value() = overV.value();
-					continue;
-				}
-				if (overV.has_value() && baseV.has_value()) {
-					baseV.value() += overV.value();
-				}
-			}
-		}
-	}
-
 	//returns a polygonization of the input raster. All cells with the same value will be part of the same MultiPolygon
 	//cells connected orthgonally (i.e., not diagonally) will be part of the same Polygon
 	//if attributes is nullptr, then the output will have an attribute table with a single column:
@@ -568,7 +534,6 @@ namespace lapis {
 	//if attributes is specified, then it must contain "ID" as a numeric column.
 	//all values which exist both in the input raster and in the ID column will be present in the output,
 	//with the other columns preserved
-
 	template<class T>
 	inline VectorDataset<MultiPolygon> rasterToMultiPolygonForTaos(const Raster<T>& r,
 		const AttributeTable* attributes = nullptr) {
@@ -669,11 +634,11 @@ namespace lapis {
 				bool aboveMatch = false;
 				if (col > 0) {
 					auto vLeft = r.atRCUnsafe(row, col - 1);
-					leftMatch = v.value() == vLeft.value();
+					leftMatch = vLeft.has_value() && v.value() == vLeft.value();
 				}
 				if (row > 0) {
 					auto vAbove = r.atRCUnsafe(row - 1, col);
-					aboveMatch = v.value() == vAbove.value();
+					aboveMatch = vAbove.has_value() && v.value() == vAbove.value();
 				}
 
 				if (!leftMatch && !aboveMatch) {
@@ -1075,9 +1040,7 @@ namespace lapis {
 					outV.value() = rV.value();
 				}
 				else {
-					auto combined = combiner(outV, rV);
-                    outV.has_value() = combined.has_value();
-					outV.value() = combined.value();
+					outV = combiner(outV, rV);
 				}
 			}
 		}
@@ -1086,7 +1049,7 @@ namespace lapis {
 
 	//returns a raster whose extent is the union of the extents of the input rasters
     //for cells in the overlap between multiple rasters, the value is determined by the VALUECOMBINER function
-    //VALUECOMBINER should be a callable with the signature xtl::xoptional<T> func(xtl::xoptional<T>, xtl::xoptional<T>)
+    //VALUECOMBINER should be a callable with the signature std::optional<T> func(std::optional<T>, std::optional<T>)
     //when VALUECOMBINER is called, the first argument is the current value in the output raster, and the second argument is the value from one of the input rasters
     //thus, only combiners that make sense over streaming data will work correctly here
     //however, it is guaranteed that the values will be fed in in the same order as the rasters you provide, with NoData values skipped
@@ -1094,25 +1057,20 @@ namespace lapis {
     //also throws an error if the input vector is empty
 	template<class T, class VALUECOMBINER>
 	inline Raster<T> mosaic(const std::vector<Raster<T>*>& rasters, VALUECOMBINER combiner) {
-		if (rasters.size() == 0) {
-			throw std::invalid_argument("No rasters provided to mosaic function");
-        }
-        coord_t xres = rasters[0]->xres();
-        coord_t yres = rasters[0]->yres();
-		coord_t xorigin = rasters[0]->xOrigin();
-		coord_t yorigin = rasters[0]->yOrigin();
-        CoordRef crs = rasters[0]->crs();
+		if (rasters.empty() || !rasters[0]) {
+			throw std::invalid_argument("No initial raster provided to mosaic function");
+		}
+
 		for (size_t i = 1; i < rasters.size(); ++i) {
-            bool match = true;
-            match = match && (std::abs(rasters[i]->xres() - xres) < LAPIS_EPSILON);
-            match = match && (std::abs(rasters[i]->yres() - yres) < LAPIS_EPSILON);
-            match = match && (std::abs(rasters[i]->xOrigin() - xorigin) < LAPIS_EPSILON);
-            match = match && (std::abs(rasters[i]->yOrigin() - yorigin) < LAPIS_EPSILON);
-			match = match && crs.isConsistent(rasters[i]->crs());
-			if (!match) {
-                throw AlignmentMismatchException("Alignment mismatch in mosaic function");
+			if (!rasters[i]) {
+				continue;
+			}
+
+			if (!rasters[0]->consistentAlignment(*rasters[i])) {
+				throw AlignmentMismatchException("Alignment mismatch in mosaic function");
 			}
 		}
+
 		return mosaicUnsafe(rasters, combiner);
 	}
 
@@ -1169,30 +1127,25 @@ namespace lapis {
 	//as mosaic, above, but in vells of overlap, the value is pulled from the raster for which the cell is furthest from the edge of that raster
 	template<class T>
 	inline Raster<T> mosaicInside(const std::vector<Raster<T>*>& rasters) {
-		if (rasters.size() == 0) {
-			throw std::invalid_argument("No rasters provided to mosaic function");
+		if (rasters.empty() || !rasters[0]) {
+			throw std::invalid_argument("No initial raster provided to mosaicInside function");
 		}
-		coord_t xres = rasters[0]->xres();
-		coord_t yres = rasters[0]->yres();
-		coord_t xorigin = rasters[0]->xOrigin();
-		coord_t yorigin = rasters[0]->yOrigin();
-		CoordRef crs = rasters[0]->crs();
+
 		for (size_t i = 1; i < rasters.size(); ++i) {
-			bool match = true;
-			match = match && (std::abs(rasters[i]->xres() - xres) < LAPIS_EPSILON);
-			match = match && (std::abs(rasters[i]->yres() - yres) < LAPIS_EPSILON);
-			match = match && (std::abs(rasters[i]->xOrigin() - xorigin) < LAPIS_EPSILON);
-			match = match && (std::abs(rasters[i]->yOrigin() - yorigin) < LAPIS_EPSILON);
-			match = match && crs.isConsistent(rasters[i]->crs());
-			if (!match) {
-				throw AlignmentMismatchException("Alignment mismatch in mosaic function");
+			if (!rasters[i]) {
+				continue;
+			}
+
+			if (!rasters[0]->consistentAlignment(*rasters[i])) {
+				throw AlignmentMismatchException("Alignment mismatch in mosaicInside function");
 			}
 		}
+
 		return mosaicInsideUnsafe(rasters);
 	}
 
     template<class T>
-	inline xtl::xoptional<T> firstCombiner(xtl::xoptional<T> a, xtl::xoptional<T> b) {
+	inline std::optional<T> firstCombiner(std::optional<T> a, std::optional<T> b) {
 		if (a.has_value()) {
 			return a;
 		}
@@ -1200,7 +1153,7 @@ namespace lapis {
 		}
 
 	template<class T>
-	inline xtl::xoptional<T> maxCombiner(xtl::xoptional<T> a, xtl::xoptional<T> b) {
+	inline std::optional<T> maxCombiner(std::optional<T> a, std::optional<T> b) {
 		if (!a.has_value()) {
 			return b;
 		}
@@ -1248,7 +1201,7 @@ namespace lapis {
 			//The stacks represent the actual voronoi cells intersection row r, once the initialization is complete
 
 			auto remove = [](CoordXY u, CoordXY v, CoordXY w, rowcol_t r) { //remove function from the linked paper. Returns true if candidates u and w force v out of the final list
-				auto lhs = (w.x - v.x) * (v.x * v.x - u.x * u.x) - 2 * r * (v.y - u.y) + v.y * v.y - u.y * u.y;
+				auto lhs = (w.x - v.x) * (v.x * v.x - u.x * u.x - 2 * r * (v.y - u.y) + v.y * v.y - u.y * u.y);
 				auto rhs = (v.x - u.x) * (w.x * w.x - v.x * v.x - 2 * r * (w.y - v.y) + w.y * w.y - v.y * v.y);
 				return lhs >= rhs;
 				};
@@ -1550,7 +1503,6 @@ namespace lapis {
 			}
 		}
 
-        Raster<char> visited{ (Alignment)r };
 		while (!q.empty()) {
 			auto [row, col] = q.front();
 			q.pop();
@@ -1563,7 +1515,6 @@ namespace lapis {
 				rowcol_t thisrow = row + rowBudge[d];
 				rowcol_t thiscol = col + colBudge[d];
 				if (thisrow < 0 || thisrow >= r.nrow() || thiscol < 0 || thiscol >= r.ncol()) continue;
-				if (visited.atRCUnsafe(thisrow,thiscol).value()) continue;
 				auto noutv = out.atRCUnsafe(thisrow, thiscol);
 				auto nrv = r.atRCUnsafe(thisrow, thiscol);
 				auto nmaskv = mask.atRCUnsafe(thisrow, thiscol);
@@ -1572,7 +1523,6 @@ namespace lapis {
 				if (nrv.has_value() && !nmaskv.has_value() && !noutv.has_value()) {
 					noutv.has_value() = true;
 					noutv.value() = outv.value();
-					visited.atRCUnsafe(thisrow, thiscol).value() = true;
 					q.emplace(thisrow, thiscol);
 				}
 			}
@@ -1637,21 +1587,16 @@ namespace lapis {
 
 	//azimuth and elevation should both be in degrees
 	template<class T>
-	inline Raster<metric_t> hillshadeVisualization(const Raster<T>& r, double azimuth, double elevation) {
+	inline Raster<metric_t> hillshadeVisualization(const Raster<T>& r, double azimuth, double elevation,
+		const LinearUnitConverter& zToXY) {
 		azimuth = (360 - azimuth + 90) * M_PI / 180.0;
 		elevation = (90 - elevation) * M_PI / 180.0;
 
 		Raster<metric_t> hillshade((Alignment)r);
-		for (rowcol_t col = 0; col < r.ncol(); ++col) {
-			rowcol_t colleft = std::max(col - 1, 0);
-			rowcol_t colright = std::min(col + 1, r.ncol() - 1);
-            if (colleft < 0 || colright >= r.ncol()) {
-				continue;
-			}
-			for (rowcol_t row = 0; row < r.nrow(); ++row) {
-				if (row == 0 || row == r.nrow() - 1) {
-					continue;
-                }
+		for (rowcol_t col = 1; col < r.ncol() - 1; ++col) {
+			rowcol_t colleft = col - 1;
+			rowcol_t colright = col + 1;
+			for (rowcol_t row = 1; row < r.nrow() - 1; ++row) {
 				if (!r.atRCUnsafe(row, col).has_value()) {
 					continue;
 				}
@@ -1665,14 +1610,14 @@ namespace lapis {
 					continue;
 				}
 
-				double slopeX = (r.atRCUnsafe(row, colright).value() - r.atRCUnsafe(row, colleft).value()) / (2.0 * r.xres());
-				double slopeY = (r.atRCUnsafe(rowbelow, col).value() - r.atRCUnsafe(rowabove, col).value()) / (2.0 * r.yres());
+				double slopeX = zToXY(static_cast<double>(r.atRCUnsafe(row, colright).value()) - static_cast<double>(r.atRCUnsafe(row, colleft).value())) / (2.0 * r.xres());
+				double slopeY = zToXY(static_cast<double>(r.atRCUnsafe(rowbelow, col).value()) - static_cast<double>(r.atRCUnsafe(rowabove, col).value())) / (2.0 * r.yres());
 
-				double aspect = std::atan2(slopeY, slopeX);
+				double aspect = std::atan2(slopeY, -slopeX);
 				double slopeMagnitude = std::atan(std::sqrt(slopeX * slopeX + slopeY * slopeY));
-                double hillshadeValue = 255.0 * (std::cos(elevation) * std::cos(slopeMagnitude) + std::sin(elevation) * std::sin(slopeMagnitude) * std::cos(azimuth - aspect));
+				double hillshadeValue = 255.0 * (std::cos(elevation) * std::cos(slopeMagnitude) + std::sin(elevation) * std::sin(slopeMagnitude) * std::cos(azimuth - aspect));
 				hillshadeValue = std::max(hillshadeValue, 0.0);
-                hillshade.atRCUnsafe(row, col).value() = static_cast<metric_t>(hillshadeValue);
+				hillshade.atRCUnsafe(row, col).value() = static_cast<metric_t>(hillshadeValue);
 				hillshade.atRCUnsafe(row, col).has_value() = true;
 			}
 		}

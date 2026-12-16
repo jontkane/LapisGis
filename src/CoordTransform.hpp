@@ -13,6 +13,7 @@ namespace lapis {
 		friend class CoordTransformFactory;
 
 		const ThreadSafeSharedPJ& getSharedPtr() const;
+		PJ* getPtr() const;
 
 		//T should be a class with member doubles x and y for transformXY, and member doubles x, y, and z for transformXYZ
 		template<class T>
@@ -66,18 +67,29 @@ namespace lapis {
 		if (!_tr) {
 			return;
 		}
+		if (startIdx >= points.size()) {
+			return;
+		}
 		if (_needXYConv) {
-			proj_trans_generic(_tr.get(), PJ_FWD,
+			size_t transformed = proj_trans_generic(_tr.get(), PJ_FWD,
 				&(points[startIdx].x), sizeof(T), points.size() - startIdx,
 				&(points[startIdx].y), sizeof(T), points.size() - startIdx,
 				nullptr, 0, 0,
 				nullptr, 0, 0);
+            if (transformed != points.size() - startIdx) {
+                throw CRSTransformationException(
+                    "Coordinate transformation failed"
+                );
+            }
 		}
 	}
 
 	template<class T>
 	inline void CoordTransform::transformXYZ(std::vector<T>& points, size_t startIdx) const {
 		if (!points.size()) {
+			return;
+		}
+		if (startIdx >= points.size()) {
 			return;
 		}
 		//the caching here kind of sucks; potentially a place to optimize if necessary
@@ -98,20 +110,22 @@ namespace lapis {
 			return;
 		}
 		if (_needXYConv) {
-			proj_trans_generic(_tr.get(), PJ_FWD,
+			size_t transformed = proj_trans_generic(_tr.get(), PJ_FWD,
 				x, xSpan, count,
 				y, ySpan, count,
 				nullptr, 0, 0,
                 nullptr, 0, 0);
+            if (transformed != count) {
+                throw CRSTransformationException(
+                    "Coordinate transformation failed"
+                );
+            }
 		}
 	}
 	template<class T>
 	inline void CoordTransform::transformXYZGeneric(size_t count, T* x, size_t xSpan, T* y, size_t ySpan, T* z, size_t zSpan) const
 	{
 		if (!count) {
-			return;
-		}
-		if (!_tr) {
 			return;
 		}
 		if (_needXYConv) {

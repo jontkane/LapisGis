@@ -4,13 +4,16 @@ namespace lapis {
 
 	static std::string executableFilePath() {
 		int length = wai_getExecutablePath(nullptr, 0, nullptr);
-		std::vector<char> path;
-		path.resize((size_t)length + 1);
-		wai_getExecutablePath(path.data(), length, nullptr);
-		path[length] = '\0';
-		std::string asString{ path.begin(),path.end() };
-		std::filesystem::path asPath{ asString };
-		return asPath.parent_path().string();
+		if (length <= 0) {
+			throw LapisGisException("Unable to determine executable path");
+		}
+
+		std::string path(static_cast<size_t>(length), '\0');
+		if (wai_getExecutablePath(path.data(), length, nullptr) != length) {
+			throw LapisGisException("Unable to retrieve executable path");
+		}
+
+		return std::filesystem::path(path).parent_path().string();
 	}
 
     bool lapisGisInit(const std::string& projDbPath)
@@ -21,11 +24,13 @@ namespace lapis {
 		if (initialized) {
 			return true;
         }
-        if (projDbPath.empty()) {
-            setProjDefaultDirectory(executableFilePath());
+		if (!setProjDefaultDirectory(
+			projDbPath.empty() ? executableFilePath() : projDbPath)) {
+			return false;
 		}
-		else {
-            setProjDefaultDirectory(projDbPath);
+
+		if (!projDbExists()) {
+			return false;
 		}
 		
 #ifdef WIN32

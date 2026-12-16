@@ -32,19 +32,18 @@ file(GLOB WHEREAMI_SOURCES
 	${LAPISGIS_DIR}/src/whereami/*.c)
 
 add_library(LapisGis STATIC ${LAPISGIS_SOURCES})
+target_compile_features(LapisGis PUBLIC cxx_std_20)
 add_library(lazperf STATIC ${LAZPERF_FILES})
 add_library(whereami STATIC ${WHEREAMI_SOURCES})
 
 find_package(GDAL 3.11 REQUIRED)
 find_package(GeoTIFF 1.7.4 REQUIRED)
 find_package(PROJ 9.6.1 REQUIRED)
-find_package(xtl 0.8.0 REQUIRED)
 
 set(LAPISGIS_EXTERNAL_INCLUDES
 	${GDAL_INCLUDE_DIRS}
 	${GeoTIFF_INCLUDE_DIRS}
 	${PROJ_INCLUDE_DIR}
-	${xtl_INCLUDE_DIR}
 	${LAPISGIS_DIR}/src/lazperf/cpp
 	${LAPISGIS_DIR}/src/whereami
 	)

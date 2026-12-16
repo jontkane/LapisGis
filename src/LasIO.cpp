@@ -10,9 +10,24 @@ namespace lapis {
 			throw lapis::InvalidLasFileException("Unable to open file " + filename);
 		}
 
-		_readHeader();
+		ifs.seekg(0, std::ios::end);
+		auto end = ifs.tellg();
 
-		
+		if (end < 0) {
+			throw InvalidLasFileException("Unable to determine LAS/LAZ file size");
+		}
+
+		_fileSize = static_cast<uint64_t>(end);
+
+		ifs.seekg(0, std::ios::beg);
+		if (!ifs) {
+			throw InvalidLasFileException("Unable to seek in LAS/LAZ file");
+		}
+
+		_readHeader();
+        if (header.PointFormat() == 4 || header.PointFormat() == 5 || header.PointFormat() == 9 || header.PointFormat() == 10) {
+            throw InvalidLasFileException("Point formats 4, 5, 9, and 10 (full wave form) are not supported");
+        }
 
 		ifs.seekg(header.HeaderSize, std::ios_base::beg);
 
@@ -20,11 +35,15 @@ namespace lapis {
 
 
 		if (header.NumberOfEVLRs != 0) {
-			ifs.seekg(header.StartOfEVLRs, std::ios_base::beg);
-			_readVLRs<std::uint64_t>(header.NumberOfEVLRs);
+			_checkFileRange(header.StartOfEVLRs, 0);
+			ifs.seekg(header.StartOfEVLRs, std::ios::beg);
+			_readVLRs<std::uint64_t>(header.NumberOfEVLRs, _fileSize);
 		}
 
 		if (header.isCompressed()) {
+			if (!_foundCompressionInfo) {
+				throw InvalidLasFileException("Compressed LAS file has no LASzip VLR");
+			}
 			_initChunks();
 		}
 
@@ -32,13 +51,12 @@ namespace lapis {
 		_ifs->seekg(offset, std::ios_base::beg);
 
 		_pointInChunk = 0;
-		_currentChunk = nullptr;
 	}
 
 	void LasIO::_readHeader() {
 		std::ifstream& ifs = *_ifs;
 		std::array<char, 4> filesignature{};
-		ifs.read(filesignature.data(), 4); //File Signature ("LASF")
+		_readBuffer(filesignature.data(), 4); //File Signature ("LASF")
 		std::string filesig_str{ filesignature.data(), 4 };
 		if (filesig_str != "LASF") {
 			throw lapis::InvalidLasFileException("Not a LAS/LAZ file");
@@ -57,7 +75,7 @@ namespace lapis {
 		_readBytes(&header.VersionMajor); //Version Major
 		_readBytes(&header.VersionMinor); //Version Minor
 
-		if (header.VersionMajor > 1 || header.VersionMinor > 4) { //neither 2.0 nor 1.5 exist yet, better to fail gracefully if they come out than trip on our faces
+		if (header.VersionMajor != 1 || header.VersionMinor > 4) { //neither 2.0 nor 1.5 exist yet, better to fail gracefully if they come out than trip on our faces
 			throw lapis::InvalidLasFileException("Unsupported LAS format");
 		}
 
@@ -67,8 +85,24 @@ namespace lapis {
 		
 		ifs.seekg(skipToYear, std::ios_base::cur);
 		_readBytes(&header.FileCreationYear); //File creation year
+
 		_readBytes(&header.HeaderSize); //Header Size
 		_readBytes(&header.OffsetToPointData); //Offset to point data
+
+		uint16_t minimumHeaderSize = 227;
+		if (header.VersionMinor == 3) {
+			minimumHeaderSize = 235;
+		}
+		else if (header.VersionMinor == 4) {
+			minimumHeaderSize = 375;
+		}
+
+		if (header.HeaderSize < minimumHeaderSize || header.OffsetToPointData < header.HeaderSize) {
+			throw InvalidLasFileException("Invalid LAS header size or point data offset");
+		}
+
+		_checkFileRange(header.OffsetToPointData, 0);
+
 		_readBytes(&header.NumberOfVLRs); //Number of Variable Length Records
 		_readBytes(&header.ModifiedPointFormat); //point data record format
 		_readBytes(&header.PointLength); //point data record length
@@ -97,6 +131,16 @@ namespace lapis {
 			_readBytes(&header.NumberOfEVLRs); //Number of Extended Variable Length Records
 			_readBytes(&header.NewNumberOfPoints); //Number of point records
 		}
+
+		uint8_t format = header.PointFormat();
+
+		if (format >= LasHeader::defaultPointSizes.size()) {
+			throw InvalidLasFileException("Unknown LAS point format");
+		}
+
+		if (header.PointLength < LasHeader::defaultPointSizes[format]) {
+			throw InvalidLasFileException("LAS point record is shorter than required by its point format");
+		}
 	}
 
 	void LasIO::_initChunks() {
@@ -105,9 +149,17 @@ namespace lapis {
 
 		std::ifstream& ifs = *_ifs;
 
-		ifs.seekg(header.OffsetToPointData, std::ios_base::beg);
+		uint64_t firstChunkPos = static_cast<uint64_t>(header.OffsetToPointData) + sizeof(uint64_t);
+
+		_checkFileRange(header.OffsetToPointData, sizeof(uint64_t));
+		ifs.seekg(header.OffsetToPointData, std::ios::beg);
 		uint64_t chunkTablePos;
 		_readBytes(&chunkTablePos);
+		if (chunkTablePos < firstChunkPos) {
+			throw InvalidLasFileException("Invalid LAZ chunk table position");
+		}
+
+		_checkFileRange(chunkTablePos, 8);
 
 		ifs.seekg(chunkTablePos, std::ios_base::beg);
 		uint32_t version;
@@ -115,13 +167,39 @@ namespace lapis {
 		_readBytes(&version);
 		_readBytes(&numChunks);
 
+		uint64_t totalPoints = header.NumberOfPoints();
+		uint32_t chunkSize = vlrs.compressionInfo.chunk_size;
+		bool variable = chunkSize == lazperf::VariableChunkSize;
+		if (chunkSize == 0) {
+			throw InvalidLasFileException("Invalid LAZ chunk size");
+		}
+		if (numChunks > totalPoints || numChunks > chunkTablePos - firstChunkPos) {
+			throw InvalidLasFileException("Invalid number of LAZ chunks");
+		}
+		if (!variable) {
+			uint64_t expectedChunks = totalPoints / chunkSize + (totalPoints % chunkSize != 0);
+
+			if (numChunks != expectedChunks) {
+				throw InvalidLasFileException("LAZ chunk count does not match point count");
+			}
+		}
 		if (version != 0) {
 			throw InvalidLasFileException("Unsupported laz chunk type. This is usually due to a corrupted file. Try re-downloading or re-copying it if possible.");
 		}
 
-		bool variable = vlrs.compressionInfo.chunk_size == lazperf::VariableChunkSize;
 		if (numChunks) {
-			lazperf::InputCb cb = [&](unsigned char* buf, size_t n) { _ifs->read((char*)buf, n); };
+			auto* stream = _ifs.get();
+
+			lazperf::InputCb cb = [stream](unsigned char* buf, size_t n) {
+				if (n && !stream->read(
+					reinterpret_cast<char*>(buf),
+					static_cast<std::streamsize>(n)
+				)) {
+					throw InvalidLasFileException(
+						"Unexpected end of LAS/LAZ file or read error"
+					);
+				}
+				};
 			_chunks = lazperf::decompress_chunk_table(cb, numChunks, variable);
 		}
 
@@ -134,20 +212,49 @@ namespace lapis {
 				remaining -= chunk.count;
 			}
 		}
+		uint64_t remainingPoints = header.NumberOfPoints();
+		uint64_t remainingBytes = chunkTablePos - firstChunkPos;
+
+		for (const auto& chunk : _chunks) {
+			if (chunk.count == 0 || chunk.count > remainingPoints) {
+				throw InvalidLasFileException("Invalid LAZ chunk point count");
+			}
+
+			if (chunk.offset == 0 || chunk.offset > remainingBytes) {
+				throw InvalidLasFileException("Invalid LAZ compressed chunk length");
+			}
+
+			remainingPoints -= chunk.count;
+			remainingBytes -= chunk.offset;
+		}
+
+		if (remainingPoints != 0 || remainingBytes != 0) {
+			throw InvalidLasFileException("LAZ chunk table does not match point data");
+		}
 	}
 
 	template<class T>
-	void LasIO::_readVLRs(std::uint32_t nVLR, std::uint32_t pointOffset)
+	void LasIO::_readVLRs(std::uint32_t nVLR, std::uint64_t endOffset)
 	{
 		std::ifstream& ifs = *_ifs;
 		for (std::uint32_t i = 0; i < nVLR; ++i) {
-			if (ifs.eof() || ifs.tellg() >= pointOffset) { //if the number of VLRs lies
+			auto pos = ifs.tellg();
+			if (pos < 0) {
+				throw InvalidLasFileException("Invalid VLR stream position");
+			}
+			uint64_t recordStart = static_cast<uint64_t>(pos);
+			constexpr uint64_t vlrHeaderSize = 52 + sizeof(T);
+			if (recordStart >= endOffset) {
 				break;
 			}
+			if (vlrHeaderSize > endOffset - recordStart) {
+				throw InvalidLasFileException("Truncated LAS VLR header");
+			}
+
 			const std::streamsize skipToUserID = 2ll; //Reserved
 			ifs.seekg(skipToUserID, std::ios_base::cur);
-			std::array<char, 16> userID{};
-			ifs.read(userID.data(), 16); //User ID
+			std::array<char, 17> userID{};
+			_readBuffer(userID.data(), 16); //User ID
 
 			uint16_t recordID;
 			T recordLength = 0;
@@ -157,12 +264,24 @@ namespace lapis {
 			const std::streamsize skipToVLR = 32ll; //Description
 			ifs.seekg(skipToVLR, std::ios_base::cur);
 
+			uint64_t payloadStart = recordStart + vlrHeaderSize;
+			if (recordLength > endOffset - payloadStart) {
+				throw InvalidLasFileException("LAS VLR payload extends beyond its permitted region");
+			}
+			_checkFileRange(payloadStart, recordLength);
+
 			const std::string projectionUserID = "LASF_Projection";
 			if (!std::strcmp(projectionUserID.data(), userID.data())) {
 				if (header.isWKT()) {
 					if (recordID == 2111 || recordID == 2112) { //VLR is WKT format
+
+						constexpr uint64_t maxMetadataSize = 64ull * 1024 * 1024;
+						if (recordLength > maxMetadataSize) {
+							throw InvalidLasFileException("Unreasonably large LAS metadata record");
+						}
+
 						std::vector<char> vlr = std::vector<char>(recordLength);
-						ifs.read(vlr.data(), recordLength);
+						_readBuffer(vlr.data(), recordLength);
 						vlrs.wkt = std::string(vlr.data(), recordLength);
 						continue;
 					}
@@ -173,7 +292,7 @@ namespace lapis {
 							throw InvalidLasFileException("Issue with GeoTiff CRS in LAS header");
 						}
 						vlrs.gtifKeys.resize(recordLength / sizeof(gtifKey));
-						ifs.read((char*)vlrs.gtifKeys.data(), recordLength);
+						_readBuffer((char*)vlrs.gtifKeys.data(), recordLength);
 
 						//if (vlrs.gtifKeys[0].header.numberOfKeys * sizeof(gtifKey) + sizeof(gtifKey) != recordLength) {
 						//	throw InvalidLasFileException("Issue with GeoTiff CRS in LAS header");
@@ -182,24 +301,45 @@ namespace lapis {
 					}
 					if (recordID == gtifDoublesCode) {
 						vlrs.gtifDoubleParams.resize(recordLength);
-						ifs.read(vlrs.gtifDoubleParams.data(), recordLength);
+						_readBuffer(vlrs.gtifDoubleParams.data(), recordLength);
 						continue;
 					}
 					if (recordID == gtifAsciiCode) {
 						vlrs.gtifAsciiParams.resize(recordLength);
-						ifs.read(vlrs.gtifAsciiParams.data(), recordLength);
+						_readBuffer(vlrs.gtifAsciiParams.data(), recordLength);
 						continue;
 					}
 				}
 			}
 
-			const std::string lazUserID = "laszip encoded";
-			if (!std::strcmp(lazUserID.data(), userID.data()) && recordID == 22204) {
-				vlrs.compressionInfo.read(ifs);
+			if (!std::strcmp("laszip encoded", userID.data()) && recordID == 22204) {
+				if (recordLength < 34 || recordLength > 64ull * 1024 * 1024) {
+					throw InvalidLasFileException("Invalid LASzip VLR length");
+				}
+
+				std::string data(static_cast<size_t>(recordLength), '\0');
+				_readBuffer(data.data(), data.size());
+
+				uint16_t numItems;
+				std::memcpy(&numItems, data.data() + 32, sizeof(numItems));
+
+				if (34ull + 6ull * numItems > data.size()) {
+					throw InvalidLasFileException("Truncated LASzip item list");
+				}
+
+				std::istringstream stream(data, std::ios::in | std::ios::binary);
+				vlrs.compressionInfo.read(stream);
+
+				if (!stream) {
+					throw InvalidLasFileException("Unable to parse LASzip VLR");
+				}
+
 				if ((header.PointFormat() <= 5 && vlrs.compressionInfo.compressor != 2) ||
 					(header.PointFormat() > 5 && vlrs.compressionInfo.compressor != 3)) {
 					throw InvalidLasFileException("Unsupported compression format");
 				}
+
+				_foundCompressionInfo = true;
 				continue;
 			}
 
@@ -207,13 +347,15 @@ namespace lapis {
 		}
 	}
 
-	template void LasIO::_readVLRs<std::uint16_t>(std::uint32_t nVLR, std::uint32_t pointOffset);
-	template void LasIO::_readVLRs<std::uint64_t>(std::uint32_t nVLR, std::uint32_t pointOffset);
+	template void LasIO::_readVLRs<std::uint16_t>(std::uint32_t nVLR, std::uint64_t endOffset);
+	template void LasIO::_readVLRs<std::uint64_t>(std::uint32_t nVLR, std::uint64_t endOffset);
 
 	void LasIO::readPoint(char* buffer)
 	{
 
-		//this implementation is copied with minimal modification from lazperf in readers.cpp
+		if (!_ifs || _pointsRead >= header.NumberOfPoints()) {
+			throw InvalidLasFileException("Attempt to read beyond LAS point data");
+		}
 
 		if (!header.isCompressed()) {
 			_ifs->read(buffer, header.PointLength);
@@ -223,34 +365,44 @@ namespace lapis {
 			if (!_ifs->good() && !_ifs->eof()) {
                 throw InvalidLasFileException("Error reading file");
 			}
+			_pointsRead++;
 			return;
 		}
 
-		lazperf::InputCb cb = [&](unsigned char* buf, size_t n) {
-			_ifs->read((char*)buf, n);
-			if (_ifs->gcount() != n) {
-				throw InvalidLasFileException("Unable to read as much data as expected");
+		auto* stream = _ifs.get();
+
+		lazperf::InputCb cb = [stream](unsigned char* buf, size_t n) {
+			if (n && !stream->read(
+				reinterpret_cast<char*>(buf),
+				static_cast<std::streamsize>(n)
+			)) {
+				throw InvalidLasFileException(
+					"Unexpected end of LAS/LAZ file or read error"
+				);
 			}
-			};
+		};
 		
+		if (_decompressor && _pointInChunk == _chunks[_currentChunkIndex].count) {
+			_decompressor.reset();
+			++_currentChunkIndex;
+			_pointInChunk = 0;
+			_chunkBytesRemaining = _chunks[_currentChunkIndex].offset;
+		}
+
+		if (_currentChunkIndex >= _chunks.size()) {
+			throw InvalidLasFileException("Attempt to read beyond LAZ chunk table");
+		}
+
 		if (!_decompressor) {
 			_decompressor = lazperf::build_las_decompressor(cb, header.PointFormat(), header.extraBytes());
-			_currentChunk = _chunks.data();
-			_pointInChunk = 0;
-		}
-		if (_currentChunk == nullptr) {
-			throw InvalidLasFileException("Error with compression information");
-        }
-		if (_pointInChunk == _currentChunk->count) {
-			_decompressor = lazperf::build_las_decompressor(cb, header.PointFormat(), header.extraBytes());
-            _currentChunk++;
-			_pointInChunk = 0;
+
+			if (!_decompressor) {
+				throw InvalidLasFileException("Unsupported LAZ point format");
+			}
 		}
 
 		_decompressor->decompress(buffer);
-		_pointInChunk++;
-		if (!_ifs->good() && !_ifs->eof()) {
-            throw InvalidLasFileException("Error reading file");
-		}
+		++_pointInChunk;
+		++_pointsRead;
 	}
 }

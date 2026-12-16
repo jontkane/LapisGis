@@ -150,6 +150,9 @@ namespace lapis {
     Polygon::Polygon(const std::vector<CoordXY>& outerRing)
     {
         _outerRing = outerRing;
+        if (outerRing.size() < 3) {
+            throw std::runtime_error("Rings must have at least 3 points");
+        }
         if (_outerRing.back() != _outerRing.front()) {
             _outerRing.push_back(_outerRing.front());
         }
@@ -171,16 +174,6 @@ namespace lapis {
         _outerRing.emplace_back(e.xmin(), e.ymin());
         _outerRing.emplace_back(e.xmax(), e.ymin());
         _outerRing.emplace_back(e.xmax(), e.ymax());
-        _outerRing.push_back(_outerRing.front());
-    }
-    Polygon::Polygon(const QuadExtent& q)
-    {
-        setCrs(q.crs());
-        const CoordXYVector& coords = q.coords();
-        _outerRing.reserve(coords.size() + 1);
-        for (const CoordXY& xy : coords) {
-            _outerRing.push_back(xy);
-        }
         _outerRing.push_back(_outerRing.front());
     }
     OGRwkbGeometryType Polygon::gdalGeometryType() const
@@ -223,6 +216,9 @@ namespace lapis {
     }
     void Polygon::addInnerRing(const std::vector<CoordXY>& innerRing)
     {
+        if (innerRing.size() < 3) {
+            throw std::runtime_error("Rings must have at least 3 points");
+        }
         std::vector<CoordXY> copy = innerRing;
         if (copy.back() != copy.front()) {
             copy.push_back(copy.front());
@@ -279,10 +275,6 @@ namespace lapis {
     {
         return containsPoint(xy.x, xy.y);
     }
-    bool Polygon::containsPoint(Point p) const
-    {
-        return containsPoint(p.x(), p.y());
-    }
     coord_t Polygon::area() const
     {
         coord_t totalArea = _areaFromRing(_outerRing);
@@ -313,6 +305,10 @@ namespace lapis {
 
     void Polygon::_cacheBoundingBox() const
     {
+        if (_outerRing.empty()) {
+            _boundingBoxCache = Extent{ 0, 0, 0, 0, _crs };
+            return;
+        }
         coord_t xmin = std::numeric_limits<coord_t>::max();
         coord_t xmax = std::numeric_limits<coord_t>::lowest();
         coord_t ymin = std::numeric_limits<coord_t>::max();
@@ -342,7 +338,8 @@ namespace lapis {
             return overlapsExtentSameCrs(e);
         }
 
-        Polygon otherPoly{ QuadExtent(e,CoordTransformFactory::getTransform(e.crs(), _crs)) };
+        Polygon otherPoly{ e };
+        otherPoly.projectInPlace(_crs);
 
         //they overlap if either contains a vertex of the other, or if any pair of edges intersect.
         //first check if bounding box overlaps
@@ -463,8 +460,7 @@ namespace lapis {
             coord_t segYMin = std::min(y1, y2);
             coord_t segYMax = std::max(y1, y2);
 
-            Extent segmentExtent(segXMin, segXMax, segYMin, segYMax);
-            if (!segmentExtent.overlapsUnsafe(e)) {
+            if (segXMax < e.xmin() || segXMin > e.xmax() || segYMax < e.ymin() || segYMin > e.ymax()) {
                 return false;
             }
 
@@ -502,25 +498,21 @@ namespace lapis {
 
     coord_t Polygon::_areaFromRing(const std::vector<CoordXY>& ring)
     {
-        int nPoints = (int)ring.size();
-        if (nPoints < 4) { //3 for a triangle, plus the duplicated point
-            return 0; 
+        if (ring.size() < 4) {
+            return 0;
         }
-        CoordXY pointOne, pointTwo;
+
         coord_t area = 0;
-        pointOne = ring[0];
+        coord_t originX = ring.front().x;
+        coord_t originY = ring.front().y;
 
-        //this is the shoelace formula
-        for (int i = 1; i < nPoints; ++i) {
-            pointTwo = ring[i];
+        for (size_t i = 1; i < ring.size(); ++i) {
+            coord_t x1 = ring[i - 1].x - originX;
+            coord_t y1 = ring[i - 1].y - originY;
+            coord_t x2 = ring[i].x - originX;
+            coord_t y2 = ring[i].y - originY;
 
-            coord_t x1 = pointOne.x;
-            coord_t y1 = pointOne.y;
-            coord_t x2 = pointTwo.x;
-            coord_t y2 = pointTwo.y;
-            area += (x1 * y2) - (x2 * y1);
-
-            std::swap(pointOne, pointTwo);
+            area += x1 * y2 - x2 * y1;
         }
 
         return std::abs(area) / 2.0;
@@ -551,7 +543,7 @@ namespace lapis {
     {
         std::unique_ptr<OGRMultiPolygon> gdalMultiPolygon = std::make_unique<OGRMultiPolygon>();
         for (const Polygon& poly : _polygons) {
-            gdalMultiPolygon->addGeometry(poly.gdalGeometry().get());
+            gdalMultiPolygon->addGeometry(poly.gdalGeometryNoCrs().get());
         }
         return gdalMultiPolygon;
     }
@@ -570,12 +562,6 @@ namespace lapis {
         }
         _polygons.push_back(polygon);
         _invalidateBBCache();
-    }
-    std::vector<Polygon>::iterator MultiPolygon::begin() {
-        return _polygons.begin();
-    }
-    std::vector<Polygon>::iterator MultiPolygon::end() {
-        return _polygons.end();
     }
     std::vector<Polygon>::const_iterator MultiPolygon::begin() const
     {
@@ -600,6 +586,16 @@ namespace lapis {
     }
     bool MultiPolygon::containsPoint(Point p) const
     {
+        if (!p.crs().isConsistentHoriz(_crs)) {
+            p.projectInPlace(_crs);
+        }
+        return containsPoint(p.x(), p.y());
+    }
+    bool Polygon::containsPoint(Point p) const
+    {
+        if (!p.crs().isConsistentHoriz(_crs)) {
+            p.projectInPlace(_crs);
+        }
         return containsPoint(p.x(), p.y());
     }
     coord_t MultiPolygon::area() const
@@ -636,10 +632,19 @@ namespace lapis {
         }
         return false;
     }
+    void MultiPolygon::setCrs(const CoordRef& crs)
+    {
+        Geometry::setCrs(crs);
+
+        for (Polygon& poly : _polygons) {
+            poly.setCrs(crs);
+        }
+    }
     void MultiPolygon::_cacheBoundingBox() const
     {
         if (!_polygons.size()) {
             _boundingBoxCache = Extent{ 0, 0, 0, 0, _crs };
+            return;
         }
         Extent out = _polygons[0].boundingBox();
         for (size_t i = 1; i < _polygons.size(); i++) {

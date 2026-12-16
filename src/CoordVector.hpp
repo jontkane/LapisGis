@@ -43,7 +43,7 @@ namespace lapis {
 		void push_back(const T& t);
 		template<class... Args>
 		void emplace_back(Args&&... args) {
-			_points.emplace_back(args...);
+			_points.emplace_back(std::forward<Args>(args)...);
 		}
 
 		//Copies the contents of the given CoordVector into the end of this one, applying the correct coordinate transformation
@@ -76,10 +76,6 @@ namespace lapis {
 		CoordVector3D(const size_t n, const CoordRef & crs) : CoordVector2D<T>(n,crs) {}
 
 		virtual ~CoordVector3D() = default;
-
-		void setZ(coord_t z, size_t idx, const LinearUnit& zUnits) {
-			this->_points[idx].z = convertUnits(z, zUnits, this->crs.getZUnits()); //why was VS giving me a red squiggly without the this->?
-		}
 
 	protected:
 		void _transform(const CoordTransform& tr, size_t startIdx) override;
@@ -137,11 +133,12 @@ namespace lapis {
 	
 	template<class T>
 	void CoordVector2D<T>::transform(const CoordRef& newcrs) {
-		if (crs.isEmpty()) {
-			crs = newcrs;
+		if (newcrs.isEmpty()) {
 			return;
 		}
-		if (newcrs.isConsistent(crs)) {
+
+		if (crs.isEmpty() || newcrs.isConsistent(crs)) {
+			crs = newcrs;
 			return;
 		}
         const CoordTransform& trans = CoordTransformFactory::getTransform(crs, newcrs);
@@ -163,15 +160,28 @@ namespace lapis {
 
 	template<class T>
 	void CoordVector2D<T>::addAll(const CoordVector2D<T>& other) {
+		if (this == &other) {
+			throw std::invalid_argument(
+				"Cannot append a CoordVector to itself"
+			);
+		}
 		if (other.size() == 0) {
 			return;
 		}
-		_points.reserve(_points.size() + other.size());
 		size_t presize = _points.size();
-		_points.insert(_points.end(), other.begin(), other.end());
+
+		const CoordTransform* trans = nullptr;
+
 		if (!crs.isConsistent(other.crs)) {
-			const CoordTransform& trans = CoordTransformFactory::getTransform(other.crs, crs);
-			_transform(trans, presize);
+			trans = &CoordTransformFactory::getTransform(
+				other.crs, crs
+			);
+		}
+
+		_points.insert(_points.end(), other.begin(), other.end());
+
+		if (trans) {
+			_transform(*trans, presize);
 		}
 	}
 

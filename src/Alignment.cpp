@@ -3,44 +3,103 @@
 
 
 namespace lapis {
-	Alignment::Alignment(const Extent& e, const coord_t xorigin, const coord_t yorigin, const coord_t xres, const coord_t yres) :
-		_xres(xres), _yres(yres) {
-		
-		_crs = CoordRef(e.crs());
-		//getting the origins to be positive numbers less than the res
-		coord_t xoriginmod = std::fmod(xorigin, xres);
-		if (xoriginmod < 0) {
-			xoriginmod += _xres;
+
+	namespace {
+		constexpr coord_t GRID_INDEX_EPSILON = 1e-8;
+
+		coord_t correctGridIndex(coord_t index) {
+			coord_t nearest = std::round(index);
+
+			if (std::abs(index - nearest)
+				<= GRID_INDEX_EPSILON) {
+				return nearest;
+			}
+
+			return index;
 		}
-		coord_t yoriginmod = std::fmod(yorigin, yres);
-		if (yoriginmod < 0) {
-			yoriginmod += _yres;
+	}
+
+	Alignment::Alignment(
+		const Extent& e,
+		const coord_t xorigin,
+		const coord_t yorigin,
+		const coord_t xres,
+		const coord_t yres
+	) : _xres(xres), _yres(yres) {
+
+		if (!std::isfinite(xres) ||
+			!std::isfinite(yres) ||
+			!std::isfinite(xorigin) ||
+			!std::isfinite(yorigin) ||
+			xres <= 0 || yres <= 0) {
+			throw InvalidAlignmentException(
+				"Invalid origin or resolution"
+			);
 		}
 
-		//indexing the columns with the positive one closest to the Y-axis as 0, which one is the first to touch the extent?
-		coord_t firstcol = std::floor((e.xmin() - xoriginmod) / _xres);
-		_xmin = xoriginmod + firstcol * _xres;
+		_crs = e.crs();
 
-		//same but for rows
-		coord_t firstrow = std::floor((e.ymin() - yoriginmod) / _yres);
-		_ymin = yoriginmod + firstrow * _yres;
+		auto initDimension = [](
+			coord_t emin,
+			coord_t emax,
+			coord_t origin,
+			coord_t res,
+			coord_t& outmin,
+			coord_t& outmax,
+			rowcol_t& count
+			) {
+				coord_t first = std::floor(
+					correctGridIndex((emin - origin) / res)
+				);
 
-		_ncol = (rowcol_t)std::ceil((e.xmax() - _xmin) / _xres);
-		_nrow = (rowcol_t)std::ceil((e.ymax() - _ymin) / _yres);
+				coord_t last = std::ceil(
+					correctGridIndex((emax - origin) / res)
+				);
 
-		_xmax = _xmin + _ncol * _xres;
-		_ymax = _ymin + _nrow * _yres;
+				coord_t n = last - first;
+
+				if (!std::isfinite(n) ||
+					n < 0 ||
+					n > std::numeric_limits<rowcol_t>::max()) {
+					throw InvalidAlignmentException(
+						"Invalid grid dimension"
+					);
+				}
+
+				count = static_cast<rowcol_t>(n);
+
+				outmin = origin + first * res;
+				outmax = outmin + count * res;
+			};
+
+		initDimension(
+			e.xmin(), e.xmax(), xorigin, xres,
+			_xmin, _xmax, _ncol
+		);
+
+		initDimension(
+			e.ymin(), e.ymax(), yorigin, yres,
+			_ymin, _ymax, _nrow
+		);
 
 		checkValidAlignment();
 	}
 
 	Alignment::Alignment(const std::string& filename) {
-		UniqueGdalDataset wgd = rasterGDALWrapper(filename);
-		if (!wgd) {
-			throw InvalidRasterFileException("Error reading " + filename + " as an alignment");
+		namespace fs = std::filesystem;
+        if (isDtmFile(filename)) {
+            DtmHeader dtm = DtmHeader::read(filename);
+            _alignmentInitFromDtmHeader(dtm);
+            return;
 		}
-		alignmentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
-		checkValidAlignment();
+		else {
+			UniqueGdalDataset wgd = rasterGDALWrapper(filename);
+			if (!wgd) {
+				throw InvalidRasterFileException("Error reading " + filename + " as an alignment");
+			}
+			alignmentInitFromGDALRaster(wgd, getGeoTrans(wgd, filename));
+			checkValidAlignment();
+		}
 	}
 
 	Alignment::Alignment(const UniqueGdalDataset& ugd) {
@@ -51,161 +110,119 @@ namespace lapis {
 		checkValidAlignment();
     }
 
+	Alignment::Alignment(const DtmHeader& dtm)
+	{
+		_alignmentInitFromDtmHeader(dtm);
+	}
+
 	Extent Alignment::alignExtent(const Extent& e, const SnapType snap) const {
 		if (!_crs.isConsistentHoriz(e.crs())) {
 			throw CRSMismatchException("CRS mismatch in alignExtent");
 		}
 
-        using snapFuncType = coord_t(*)(coord_t);
+		using snapFuncType = coord_t(*)(coord_t);
 
 		auto snapAndClamp = [&](coord_t val, coord_t res, coord_t origin, coord_t min, coord_t max, snapFuncType snapFunc)->coord_t {
-			val = snapFunc((val - origin) / res) * res + origin;
-			if (std::fabs(val - min) < LAPIS_EPSILON) return min;
-			if (std::fabs(val - max) < LAPIS_EPSILON) return max;
+
+			val = snapFunc(
+				correctGridIndex((val - origin) / res)
+			) * res + origin;
+
 			return val;
 			};
 
-		coord_t xori = xOrigin();
-		coord_t yori = yOrigin();
+		coord_t xori = this->xmin();
+		coord_t yori = this->ymin();
 
 		auto snapAndClampX = [&](coord_t val, snapFuncType snapFunc)->coord_t {
 			return snapAndClamp(val, xres(), xori, xmin(), xmax(), snapFunc);
-            };
-        auto snapAndClampY = [&](coord_t val, snapFuncType snapFunc)->coord_t {
+			};
+		auto snapAndClampY = [&](coord_t val, snapFuncType snapFunc)->coord_t {
 			return snapAndClamp(val, yres(), yori, ymin(), ymax(), snapFunc);
-            };
+			};
 
 		coord_t xmin = 0, xmax = 0, ymin = 0, ymax = 0;
-        switch (snap) {
+		switch (snap) {
 		case SnapType::near:
-            xmin = snapAndClampX(e.xmin(), round);
-            xmax = snapAndClampX(e.xmax(), round);
-            ymin = snapAndClampY(e.ymin(), round);
-            ymax = snapAndClampY(e.ymax(), round);
+			xmin = snapAndClampX(e.xmin(), round);
+			xmax = snapAndClampX(e.xmax(), round);
+			ymin = snapAndClampY(e.ymin(), round);
+			ymax = snapAndClampY(e.ymax(), round);
 			break;
-		case SnapType::out:		
+		case SnapType::out:
 			xmin = snapAndClampX(e.xmin(), floor);
 			xmax = snapAndClampX(e.xmax(), ceil);
 			ymin = snapAndClampY(e.ymin(), floor);
-            ymax = snapAndClampY(e.ymax(), ceil);
+			ymax = snapAndClampY(e.ymax(), ceil);
 			break;
 		case SnapType::in:
-            xmin = snapAndClampX(e.xmin(), ceil);
-            xmax = snapAndClampX(e.xmax(), floor);
-            ymin = snapAndClampY(e.ymin(), ceil);
-            ymax = snapAndClampY(e.ymax(), floor);
+			xmin = snapAndClampX(e.xmin(), ceil);
+			xmax = snapAndClampX(e.xmax(), floor);
+			ymin = snapAndClampY(e.ymin(), ceil);
+			ymax = snapAndClampY(e.ymax(), floor);
 			break;
 		case SnapType::ll:
-            xmin = snapAndClampX(e.xmin(), floor);
-            xmax = snapAndClampX(e.xmax(), floor);
-            ymin = snapAndClampY(e.ymin(), floor);
-            ymax = snapAndClampY(e.ymax(), floor);
+			xmin = snapAndClampX(e.xmin(), floor);
+			xmax = snapAndClampX(e.xmax(), floor);
+			ymin = snapAndClampY(e.ymin(), floor);
+			ymax = snapAndClampY(e.ymax(), floor);
 			break;
+		}
+		if (xmax < xmin) {
+			xmax = xmin;
+		}
+		if (ymax < ymin) {
+			ymax = ymin;
 		}
 		return Extent(xmin, xmax, ymin, ymax, _crs);
 	}
 
-	std::vector<cell_t> Alignment::cellsFromExtent(const Extent& e, const SnapType snap) const {
-		if (!_crs.isConsistentHoriz(e.crs())) {
-			throw CRSMismatchException("CRS mismatch in cellsFromExtent");
+	Alignment::RowColExtent Alignment::rowColExtent(
+		const Extent& e, SnapType snap
+	) const {
+		// alignExtent checks CRS consistency.
+		Extent snapE = alignExtent(e, snap);
+
+		if (!snapE.overlapsUnsafe(*this)) {
+			return {};
 		}
 
-		std::vector<cell_t> out{};
-		if (!overlaps(e)) {
-			return out;
-		}
-		Extent alignE = alignExtent(e, snap);
-		alignE = cropExtent(alignE, *this);
-		if (alignE.xmin() == alignE.xmax() || alignE.ymin() == alignE.ymax()) {
-			return out;
-		}
-
-		//Bringing the extent in slightly so you don't have to deal with the edge of the extent aligning with the edges of this object's cells.
-		alignE = Extent(alignE.xmin() + 0.25 * _xres, alignE.xmax() - 0.25 * _xres,
-			alignE.ymin() + 0.25 * _yres, alignE.ymax() - 0.25 * _yres);
-
-		//The mins and maxes are *inclusive*
-		rowcol_t mincol = colFromX(alignE.xmin());
-		rowcol_t maxcol = colFromX(alignE.xmax());
-		rowcol_t minrow = rowFromY(alignE.ymax());
-		rowcol_t maxrow = rowFromY(alignE.ymin());
-		out.reserve((size_t)(maxcol - mincol + 1) * (size_t)(maxrow - minrow + 1));
-		for (rowcol_t r = minrow; r <= maxrow; ++r) {
-			for (rowcol_t c = mincol; c <= maxcol; ++c) {
-				out.push_back(cellFromRowCol(r, c));
-			}
-		}
-		return out;
-	}
-
-	bool Alignment::isSameAlignment(const Alignment& a) const {
-		bool consistent = true;
-		consistent = consistent && ((Extent)(*this) == (Extent)a);
-		consistent = consistent && (_nrow == a.nrow());
-		consistent = consistent && (_ncol == a.ncol());
-		consistent = consistent && _crs.isConsistentHoriz(a.crs());
-		return consistent;
-	}
-
-	Alignment::RowColExtent Alignment::rowColExtent(const Extent& e, SnapType snap) const {
-		if (!_crs.isConsistentHoriz(e.crs())) {
-			throw CRSMismatchException("CRS mismatch in rowColExtent");
-		}
-		if (!overlaps(e)) {
-			throw OutsideExtentException("Outside extent in rowColExtent");
-		}
-		auto snapE = alignExtent(e, snap);
 		snapE = cropExtent(snapE, *this);
 
-		//debuffering the extent slightly to correct for floating point imprecision
-		coord_t xbuffer = snapE.xmax() > snapE.xmin() ? xres() / 10. : 0;
-		coord_t ybuffer = snapE.ymax() > snapE.ymin() ? yres() / 10. : 0;
-		snapE = Extent(snapE.xmin() + xres() / 10., snapE.xmax() - xres() / 10., snapE.ymin() + yres() / 10., snapE.ymax() - yres() / 10.);
-
-		auto rc = RowColExtent();
-		if (snapE.ymax() >= _ymax) {
-			rc.minrow = 0;
-		}
-		else {
-			rc.minrow = rowFromY(snapE.ymax());
-		}
-		if (snapE.ymin() <= _ymin) {
-			rc.maxrow = _nrow;
-		}
-		else {
-			rc.maxrow = rowFromY(snapE.ymin());
-		}
-		if (snapE.xmin() <= _xmin) {
-			rc.mincol = 0;
-		}
-		else {
-			rc.mincol = colFromX(snapE.xmin());
-		}
-		if (snapE.xmax() >= _xmax) {
-			rc.maxcol = _ncol;
-		}
-		else {
-			rc.maxcol = colFromX(snapE.xmax());
-		}
-		if (rc.maxrow < rc.minrow) {
-			rc.maxrow = rc.minrow;
-		}
-		if (rc.maxcol < rc.mincol) {
-			rc.maxcol = rc.mincol;
-		}
-		return rc;
+		// Move half a cell inward to avoid ambiguity
+		// when indexing coordinates on cell boundaries.
+		return RowColExtent{
+			rowFromY(snapE.ymax() - yres() / 2),
+			rowFromY(snapE.ymin() + yres() / 2),
+			colFromX(snapE.xmin() + xres() / 2),
+			colFromX(snapE.xmax() - xres() / 2)
+		};
 	}
 
 	void Alignment::checkValidAlignment() {
 		checkValidExtent();
-		if (_nrow < 0 || _ncol < 0 || _xres <= 0 || _yres <= 0) {
-			throw InvalidAlignmentException("Ncol, nrow, xres, or yres less than 0");
+
+		if (_nrow < 0 || _ncol < 0 ||
+			!std::isfinite(_xres) ||
+			!std::isfinite(_yres) ||
+			_xres <= 0 || _yres <= 0) {
+			throw InvalidAlignmentException(
+				"Invalid dimensions or resolution"
+			);
 		}
-		if ((_xmax - _xmin) / _ncol - _xres > LAPIS_EPSILON) {
-			throw InvalidAlignmentException("Extent, ncol, and xres not consistent");
+
+		if (std::abs(xspan() - _ncol * _xres)
+		> LAPIS_EPSILON) {
+			throw InvalidAlignmentException(
+				"Extent, ncol, and xres not consistent"
+			);
 		}
-		if ((_ymax - _ymin) / _nrow - _yres > LAPIS_EPSILON) {
-			throw InvalidAlignmentException("Extent, nrow, and yres not consistent");
+
+		if (std::abs(yspan() - _nrow * _yres)
+		> LAPIS_EPSILON) {
+			throw InvalidAlignmentException(
+				"Extent, nrow, and yres not consistent"
+			);
 		}
 	}
 
@@ -222,7 +239,7 @@ namespace lapis {
 		if (!a.crs().isConsistentHoriz(e.crs())) {
 			throw CRSMismatchException("CRS mismatch in cropAlignment");
 		}
-		if (!a.overlaps(e)) {
+		if (!a.overlapsUnsafe(e)) {
 			throw OutsideExtentException("Outside extent in cropAlignment");
 		}
 		Extent cropE = a.alignExtent(e, snap);
@@ -262,7 +279,7 @@ namespace lapis {
 		equal = equal && ((Extent)lhs == (Extent)rhs);
 		equal = equal && (lhs.nrow() == rhs.nrow());
 		equal = equal && (lhs.ncol() == rhs.ncol());
-		//xres and yres being deducable from the extent, nrow, and ncol is one of the core guarantees of Alignment, so need to check it here
+		//xres and yres being deducable from the extent, nrow, and ncol is one of the core guarantees of Alignment, so no need to check it here
 		return equal;
 	}
 
@@ -270,62 +287,83 @@ namespace lapis {
 		return !(lhs == rhs);
 	}
 
-	Alignment transformAlignment(const Alignment& a, const CoordRef& crs) {
-
+	Alignment transformAlignment(
+		const Alignment& a,
+		const CoordRef& crs
+	) {
 		if (a.crs().isConsistentHoriz(crs)) {
 			Alignment out = a;
 			out.defineCRS(crs);
 			return out;
 		}
 
-        const CoordTransform& crt = CoordTransformFactory::getTransform(a.crs(), crs);
+		Extent e = projectExtentOuter(a, crs);
 
-		//the strategy here is to transform the four corners of the extent, taking mins/maxes, and setting xres and yres to whatever they need to be to preserve nrow/ncol
-		//if xres and yres are equal in *this, and come out to within an epsilon of equal, they'll be set to their average to preserve square pixels
-		CoordXY lowerLeft = crt.transformSingleXY(a.xmin(), a.ymin());
-		CoordXY lowerRight = crt.transformSingleXY(a.xmax(), a.ymin());
-		CoordXY upperLeft = crt.transformSingleXY(a.xmin(), a.ymax());
-		CoordXY upperRight = crt.transformSingleXY(a.xmax(), a.ymax());
+		coord_t newxres = a.ncol()
+			? e.xspan() / a.ncol()
+			: 1;
 
-		coord_t newxmin = std::min(lowerLeft.x, upperLeft.x);
-		coord_t newxmax = std::max(lowerRight.x, upperRight.x);
-		coord_t newymin = std::min(lowerLeft.y, lowerRight.y);
-		coord_t newymax = std::max(upperLeft.y, upperRight.y);
+		coord_t newyres = a.nrow()
+			? e.yspan() / a.nrow()
+			: 1;
 
-		//these can happen if you switch from a CRS where the ymax is in the north to one where the ymax is in the south
-		//(or vice versa, or similarly for east/west)
-		if (newymin > newymax)
-			std::swap(newymin, newymax);
-		if (newxmin > newxmax)
-			std::swap(newxmin, newxmax);
-			
-		coord_t newxres = a.ncol() ? (newxmax - newxmin) / a.ncol() : 1;
-		coord_t newyres = a.nrow() ? (newymax - newymin) / a.nrow() : 1;
+		if (a.xres() == a.yres() &&
+			std::abs(newxres - newyres) <
+			1e-5 * std::max(newxres, newyres)) {
 
-		if (a.xres() == a.yres() && std::abs(newxres - newyres) < LAPIS_EPSILON) {
-			newxres = newyres = (newxres + newyres) / 2.;
+			newxres = newyres =
+				std::max(newxres, newyres);
 		}
 
-		return Alignment(newxmin, newymin, a.nrow(), a.ncol(), newxres, newyres, crs);
+		return Alignment(
+			e.xmin(), e.ymin(),
+			a.nrow(), a.ncol(),
+			newxres, newyres, crs
+		);
 	}
 
-	bool Alignment::consistentAlignment(const Alignment& a) const {
+	bool Alignment::consistentAlignment(
+		const Alignment& a
+	) const {
+		if (!crs().isConsistentHoriz(a.crs())) {
+			return false;
+		}
 
-		auto closeEnough = [](coord_t a, coord_t b) {
-			return std::abs(a - b) < LAPIS_EPSILON;
-		};
+		auto sameResolution = [](coord_t r1, coord_t r2) {
+			return std::abs(r1 - r2) <=
+				1e-10 * std::max(r1, r2);
+			};
 
-		bool consistent = true;
+		if (!sameResolution(xres(), a.xres()) ||
+			!sameResolution(yres(), a.yres())) {
+			return false;
+		}
 
-		consistent = consistent && crs().isConsistentHoriz(a.crs());
+		auto sameGrid = [](
+			coord_t min1, coord_t min2,
+			coord_t res
+			) {
+				coord_t index = (min1 - min2) / res;
 
-		consistent = consistent && closeEnough(xres(), a.xres());
-		consistent = consistent && closeEnough(yres(), a.yres());
+				return std::abs(index - std::round(index))
+					<= GRID_INDEX_EPSILON;
+			};
 
-		//float imprecisions can cause one alignment to have an origin near 0 and the other to have an origin near its cellsize without meaningful difference
-		consistent = consistent && (closeEnough(xOrigin(), a.xOrigin()) || closeEnough(xres() - xOrigin(), a.xOrigin()));
-		consistent = consistent && (closeEnough(yOrigin(), a.yOrigin()) || closeEnough(yres() - yOrigin(), a.yOrigin()));
-
-		return consistent;
+		return
+			sameGrid(xmin(), a.xmin(), xres()) &&
+			sameGrid(ymin(), a.ymin(), yres());
 	}
+
+    void Alignment::_alignmentInitFromDtmHeader(const DtmHeader& dtm) {
+		_extentInitFromDtmHeader(dtm);
+        _nrow = dtm.rows;
+        _ncol = dtm.cols;
+        _xres = dtm.dx;
+        _yres = dtm.dy;
+		checkValidAlignment();
+    }
+
+    bool Alignment::isSameAlignment(const Alignment& a) const {
+        return *this == a;
+    }
 }

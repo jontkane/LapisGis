@@ -8,10 +8,19 @@ namespace lapis{
 		_needZConv = !src.isConsistentZUnits(dst);
 		_needXYConv = !src.isConsistentHoriz(dst);
 		if (_needXYConv) {
-			_tr = projCrsToCrsWrapper(src.getSharedPtr(), dst.getSharedPtr());
+			_tr = projCrsToCrsWrapper(getHorizontalCrs(src.getSharedPtr()), getHorizontalCrs(dst.getSharedPtr()));
+			if (!_tr) {
+				throw CRSTransformationException(
+					"Unable to construct coordinate transformation"
+				);
+			}
 		}
 	}
 
+	PJ* lapis::CoordTransform::getPtr() const
+	{
+		return _tr.get();
+	}
 	const ThreadSafeSharedPJ& CoordTransform::getSharedPtr() const
 	{
 		return _tr;
@@ -19,12 +28,25 @@ namespace lapis{
 
 	CoordXY CoordTransform::transformSingleXY(coord_t x, coord_t y) const
 	{
-		proj_trans_generic(_tr.get(), PJ_FWD,
+		if (!_needXYConv) {
+			return { x, y };
+		}
+		size_t transformed = proj_trans_generic(
+			_tr.get(), PJ_FWD,
 			&x, 0, 1,
 			&y, 0, 1,
 			nullptr, 0, 0,
-			nullptr, 0, 0);
-		return { x,y };
+			nullptr, 0, 0
+		);
+
+		if (transformed != 1 ||
+			!std::isfinite(x) ||
+			!std::isfinite(y)) {
+			throw CRSTransformationException(
+				"Coordinate transformation failed"
+			);
+		}
+		return CoordXY(x, y);
 	}
 	const CoordRef& CoordTransform::src() const
 	{

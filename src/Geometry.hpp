@@ -5,7 +5,7 @@
 #include"gis_pch.hpp"
 #include"CoordRef.hpp"
 #include"Extent.hpp"
-#include"QuadExtent.hpp"
+#include"CoordTransform.hpp"
 
 namespace lapis {
 
@@ -27,7 +27,7 @@ namespace lapis {
 		const Extent& boundingBox() const;
 
 		const CoordRef& crs() const;
-		void setCrs(const CoordRef& crs);
+		virtual void setCrs(const CoordRef& crs);
 
 		void projectInPlace(const CoordRef& newCrs);
 		virtual void projectInPlace(const CoordTransform& transform) = 0;
@@ -92,7 +92,6 @@ namespace lapis {
 		Polygon(const std::vector<CoordXY>& outerRing);
 		Polygon(const std::vector<CoordXY>& outerRing, const CoordRef& crs);
 		Polygon(const Extent& e);
-		Polygon(const QuadExtent& q);
 
 		OGRwkbGeometryType gdalGeometryType() const override;
 		std::unique_ptr<OGRPolygon> gdalGeometry() const;
@@ -147,8 +146,6 @@ namespace lapis {
 		std::unique_ptr<OGRGeometry> gdalGeometryGeneric() const override;
         std::unique_ptr<OGRGeometry> gdalGeometryGenericNoCrs() const override;
 
-		std::vector<Polygon>::iterator begin();
-		std::vector<Polygon>::iterator end();
 		std::vector<Polygon>::const_iterator begin() const;
 		std::vector<Polygon>::const_iterator end() const;
 
@@ -165,6 +162,8 @@ namespace lapis {
 
 		bool overlapsExtent(const Extent& e) const override;
 		bool overlapsExtentSameCrs(const Extent& e) const override;
+
+		void setCrs(const CoordRef& crs) override;
 	protected:
 		void _cacheBoundingBox() const override;
 	private:

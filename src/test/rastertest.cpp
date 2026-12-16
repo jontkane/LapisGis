@@ -9,11 +9,10 @@ namespace lapis {
 
 		void SetUp() override {
 			Alignment a(Extent(0, 5, 10, 15), 5, 5);
-			Raster<int> r{ a };
+			r = Raster<int>{ a };
 
-			//the only way to actually set the values for testing is to use the functions that we're testing here, so this is also an implicit test of operator[]
 			for (cell_t cell = 0; cell < a.ncell(); ++cell) {
-				r[cell].value() = (int)cell;
+				r[cell].value() = static_cast<int>(cell);
 				r[cell].has_value() = (cell % 2 == 0);
 			}
 		}
@@ -707,5 +706,292 @@ namespace lapis {
 		mpOut.addPolygon(polyOut2);
 
 		EXPECT_FALSE(r.dataOverlapsMultiPolygon(mpOut));
+	}
+
+	TEST_F(RasterTest, overlayClippedSource) {
+		Raster<int> dst{ Alignment(Extent(0, 3, 0, 3), 3, 3) };
+		Raster<int> src{ Alignment(Extent(-1, 2, 1, 4), 3, 3) };
+
+		for (cell_t cell = 0; cell < src.ncell(); ++cell) {
+			src[cell].value() = static_cast<int>(cell);
+			src[cell].has_value() = true;
+		}
+
+		dst.overlay(src, [](int a, int b) { return a + b; });
+
+		verifyRaster(
+			dst,
+			std::vector<int>{
+			4, 5, 0,
+				7, 8, 0,
+				0, 0, 0
+		},
+			std::vector<bool>{
+			true, true, false,
+				true, true, false,
+				false, false, false
+		}
+		);
+	}
+
+	TEST_F(RasterTest, overlayInsideClippedSource) {
+		Raster<int> dst{ Alignment(Extent(0, 3, 0, 3), 3, 3) };
+		Raster<int> src{ Alignment(Extent(-1, 2, 1, 4), 3, 3) };
+
+		for (cell_t cell = 0; cell < src.ncell(); ++cell) {
+			src[cell].value() = static_cast<int>(cell);
+			src[cell].has_value() = true;
+		}
+
+		dst.overlayInside(src);
+
+		verifyRaster(
+			dst,
+			std::vector<int>{
+			4, 5, 0,
+				7, 8, 0,
+				0, 0, 0
+		},
+			std::vector<bool>{
+			true, true, false,
+				true, true, false,
+				false, false, false
+		}
+		);
+	}
+
+	TEST_F(RasterTest, arithmeticDifferentExtents) {
+		Raster<int> a{ Alignment(Extent(0, 3, 0, 3), 3, 3) };
+		Raster<int> b{ Alignment(Extent(1, 4, 0, 3), 3, 3) };
+
+		ASSERT_TRUE(a.consistentAlignment(b));
+		ASSERT_FALSE(a.isSameAlignment(b));
+
+		EXPECT_THROW(a += b, AlignmentMismatchException);
+		EXPECT_THROW(a + b, AlignmentMismatchException);
+		EXPECT_THROW(a.mask(b), AlignmentMismatchException);
+	}
+
+	TEST_F(RasterTest, cropExtendMissingPayload) {
+		Raster<int> src{ Alignment(Extent(0, 4, 0, 4), 4, 4) };
+
+		for (cell_t cell = 0; cell < src.ncell(); ++cell) {
+			src[cell].value() = static_cast<int>(cell);
+			src[cell].has_value() = cell % 2 == 0;
+		}
+
+		auto cropped = cropRaster(src, Extent(1, 3, 1, 3), SnapType::near);
+
+		ASSERT_EQ(cropped.ncell(), 4);
+
+		std::vector<int> expected{ 5, 6, 9, 10 };
+
+		for (cell_t cell = 0; cell < cropped.ncell(); ++cell) {
+			EXPECT_EQ(cropped[cell].value(), expected[cell]);
+			EXPECT_EQ(cropped[cell].has_value(), expected[cell] % 2 == 0);
+		}
+
+		auto extended = extendRaster(cropped, src, SnapType::near);
+
+		ASSERT_EQ(extended.ncell(), src.ncell());
+
+		for (cell_t cell = 0; cell < extended.ncell(); ++cell) {
+			bool inside = cell == 5 || cell == 6 || cell == 9 || cell == 10;
+
+			if (inside) {
+				EXPECT_EQ(extended[cell].value(), src[cell].value());
+				EXPECT_EQ(extended[cell].has_value(), src[cell].has_value());
+			}
+			else {
+				EXPECT_FALSE(extended[cell].has_value());
+			}
+		}
+	}
+
+	TEST_F(RasterTest, mutableCellProxy) {
+		Raster<int> r{ Alignment(Extent(0, 1, 0, 1), 1, 1) };
+
+		auto v = r.atCell(0);
+
+		ASSERT_FALSE(v.has_value());
+
+		v.value() = 42;
+
+		EXPECT_EQ(r[0].value(), 42);
+		EXPECT_FALSE(r[0].has_value());
+
+		v.has_value() = true;
+
+		EXPECT_TRUE(r[0].has_value());
+
+		v.has_value() = false;
+
+		EXPECT_FALSE(r[0].has_value());
+		EXPECT_EQ(r[0].value(), 42);
+	}
+
+
+	namespace {
+		// 129 cells exercise two full validity words and a partial word.
+		const int ownershipCellCount = 129;
+
+		Raster<int> makeOwnershipRaster() {
+			Raster<int> r{ Alignment(Extent(0, 43, 10, 13), 43, 3) };
+			for (cell_t i = 0; i < r.ncell(); ++i) {
+				r[i].value() = static_cast<int>(i + 1);
+				r[i].has_value() = (i % 2 == 0);
+			}
+			return r;
+		}
+
+		void verifyOwnershipRaster(const Raster<int>& r) {
+			ASSERT_EQ(r.ncell(), ownershipCellCount);
+			ASSERT_EQ(r.data().size(), static_cast<size_t>(ownershipCellCount));
+			EXPECT_EQ(static_cast<const Alignment&>(r), Alignment(Extent(0, 43, 10, 13), 43, 3));
+			for (cell_t i = 0; i < r.ncell(); ++i) {
+				SCOPED_TRACE(i);
+				// Check the payload even when the cell is nodata.
+				EXPECT_EQ(r[i].value(), static_cast<int>(i + 1));
+				EXPECT_EQ(bool(r[i].has_value()), i % 2 == 0);
+			}
+		}
+
+		static_assert(!std::is_assignable_v<decltype(std::declval<Raster<int>&>().atCell(0)), int>);
+		static_assert(std::is_same_v<decltype(std::declval<Raster<bool>&>().atCell(0).value()), bool&>);
+	}
+
+	TEST_F(RasterTest, copyConstructor) {
+		Raster<int> r = makeOwnershipRaster();
+		const auto& cr = r;
+		Raster<int> copy(cr);
+		ASSERT_NO_FATAL_FAILURE(verifyOwnershipRaster(copy));
+		copy[64].value() = -1;
+		copy[64].has_value() = false;
+		EXPECT_EQ(r[64].value(), 65);
+		EXPECT_TRUE(r[64].has_value());
+		r[65].value() = -2;
+		r[65].has_value() = true;
+		EXPECT_EQ(copy[65].value(), 66);
+		EXPECT_FALSE(copy[65].has_value());
+	}
+
+	TEST_F(RasterTest, copyAssignment) {
+		Raster<int> r = makeOwnershipRaster();
+		Raster<int> copy{ Alignment(Extent(0, 2, 0, 2), 2, 2) };
+		copy[0].value() = -5;
+		copy[0].has_value() = true;
+		const auto& cr = r;
+		copy = cr;
+		ASSERT_NO_FATAL_FAILURE(verifyOwnershipRaster(copy));
+		copy[64].value() = -1;
+		copy[64].has_value() = false;
+		EXPECT_EQ(r[64].value(), 65);
+		EXPECT_TRUE(r[64].has_value());
+
+		// Also replace a larger allocation with a smaller one.
+		Raster<int> small{ Alignment(Extent(0, 1, 0, 1), 1, 1) };
+		small[0].value() = 99;
+		copy = small;
+		ASSERT_EQ(copy.ncell(), 1);
+		ASSERT_EQ(copy.data().size(), 1u);
+		EXPECT_EQ(copy[0].value(), 99);
+		EXPECT_FALSE(copy[0].has_value());
+	}
+
+	TEST_F(RasterTest, moveConstructor) {
+		Raster<int> r = makeOwnershipRaster();
+		const int* oldValue = &r[64].value();
+		Raster<int> moved(std::move(r));
+		ASSERT_NO_FATAL_FAILURE(verifyOwnershipRaster(moved));
+		EXPECT_EQ(&moved[64].value(), oldValue);
+		EXPECT_EQ(r.ncell(), 0);
+		EXPECT_EQ(r.data().size(), 0u);
+	}
+
+	TEST_F(RasterTest, moveAssignment) {
+		Raster<int> r = makeOwnershipRaster();
+		const int* oldValue = &r[64].value();
+		Raster<int> moved{ Alignment(Extent(0, 2, 0, 2), 2, 2) };
+		moved = std::move(r);
+		ASSERT_NO_FATAL_FAILURE(verifyOwnershipRaster(moved));
+		EXPECT_EQ(&moved[64].value(), oldValue);
+		EXPECT_EQ(r.ncell(), 0);
+		EXPECT_EQ(r.data().size(), 0u);
+
+		// The moved-from raster can be assigned to again.
+		r = std::move(moved);
+		ASSERT_NO_FATAL_FAILURE(verifyOwnershipRaster(r));
+		EXPECT_EQ(moved.ncell(), 0);
+		EXPECT_EQ(moved.data().size(), 0u);
+	}
+
+	TEST_F(RasterTest, copySelfAssignment) {
+		Raster<int> r = makeOwnershipRaster();
+		const auto& same = r;
+		r = same;
+		ASSERT_NO_FATAL_FAILURE(verifyOwnershipRaster(r));
+	}
+
+	TEST_F(RasterTest, boolRaster) {
+		Raster<bool> r{ Alignment(Extent(0, 2, 0, 2), 2, 2) };
+		auto v = r.atCell(0);
+		v.value() = true;
+		EXPECT_FALSE(v.has_value());
+		v.has_value() = true;
+		r[1].has_value() = true;
+		EXPECT_FALSE(r[1].value());
+		Raster<bool> copy(r);
+		EXPECT_TRUE(copy[0].value());
+		EXPECT_TRUE(copy[0].has_value());
+		EXPECT_FALSE(copy[1].value());
+		EXPECT_TRUE(copy[1].has_value());
+		copy[0].value() = false;
+		copy[0].has_value() = false;
+		EXPECT_TRUE(r[0].value());
+		EXPECT_TRUE(r[0].has_value());
+	}
+
+	TEST_F(RasterTest, dataReference) {
+		Raster<int> r = makeOwnershipRaster();
+		auto& d = r.data();
+		d[64].value() = 500;
+		d[64].has_value() = false;
+		EXPECT_EQ(r.atCell(64).value(), 500);
+		EXPECT_FALSE(r.atCell(64).has_value());
+		const auto& cr = r;
+		const auto& cd = cr.data();
+		EXPECT_EQ(cd[64].value(), 500);
+		EXPECT_FALSE(cd[64].has_value());
+	}
+
+	TEST_F(RasterTest, resampleNoData) {
+		Alignment a{
+			Extent(0, 2, 0, 2, CoordRef("2927")),
+			2, 2
+		};
+
+		Raster<double> r{ a };
+
+		r[0].value() = 10.;
+		r[0].has_value() = true;
+
+		auto out = resampleRaster(
+			r, a, ExtractMethod::near);
+
+		ASSERT_TRUE(out[0].has_value());
+		EXPECT_EQ(out[0].value(), 10.);
+
+		for (cell_t cell = 1; cell < out.ncell(); ++cell) {
+			EXPECT_FALSE(out[cell].has_value());
+		}
+
+		r[0].has_value() = false;
+
+		out = resampleRaster(
+			r, a, ExtractMethod::bilinear);
+
+		for (cell_t cell = 0; cell < out.ncell(); ++cell) {
+			EXPECT_FALSE(out[cell].has_value());
+		}
 	}
 }

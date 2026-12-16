@@ -495,6 +495,9 @@ namespace lapis {
 				initFields = true;
 			}
 			OGRGeometry* gdalGeometry = feature->GetGeometryRef();
+			if (!gdalGeometry) {
+				throw InvalidVectorFileException("Feature has no geometry in " + filename);
+			}
 			GEOM lapisGeometry{ *gdalGeometry, crs };
 			addGeometry(lapisGeometry);
 			for (int i = 0; i < feature->GetFieldCount(); ++i) {
@@ -681,16 +684,17 @@ namespace lapis {
 			switch (getFieldType(fieldName)) {
 			case FieldType::String:
 				newField.SetType(OFTString);
-				layer->CreateField(&newField);
+				newField.SetWidth(static_cast<int>(getStringFieldWidth(fieldName)));
 				break;
 			case FieldType::Real:
 				newField.SetType(OFTReal);
-				layer->CreateField(&newField);
 				break;
 			case FieldType::Integer:
 				newField.SetType(OFTInteger64);
-				layer->CreateField(&newField);
 				break;
+			}
+			if (layer->CreateField(&newField) != OGRERR_NONE) {
+				throw InvalidVectorFileException("Unable to create field " + fieldName + " in " + filename);
 			}
 		}
 
@@ -698,6 +702,9 @@ namespace lapis {
 
 		for (auto&& feature : *this) {
 			UniqueOGRFeature gdalFeature = createFeatureWrapper(layer);
+            if (!gdalFeature) {
+                throw InvalidVectorFileException("Unable to create feature when writing " + filename);
+            }
 			for (size_t i = 0; i < fieldNames.size(); ++i) {
                 const std::string& fieldName = fieldNames[i];
 				switch (getFieldType(fieldName)) {
@@ -713,8 +720,13 @@ namespace lapis {
 				}
 			}
 			std::unique_ptr<OGRGeometry> geometry = feature.getGeometry().gdalGeometryGenericNoCrs();
-			gdalFeature->SetGeometry(geometry.get());
-			layer->CreateFeature(gdalFeature.get());
+			if (gdalFeature->SetGeometry(geometry.get()) != OGRERR_NONE) {
+				throw InvalidVectorFileException("Unable to set geometry when writing " + filename);
+			}
+
+			if (layer->CreateFeature(gdalFeature.get()) != OGRERR_NONE) {
+				throw InvalidVectorFileException("Unable to write feature to " + filename);
+			}
 		}
 	}
     template<class GEOM>
@@ -758,8 +770,11 @@ namespace lapis {
 	template<class GEOM>
 	inline void VectorDataset<GEOM>::replaceGeometry(size_t index, const GEOM& geom)
 	{
-		_geometries[index] = geom;
-        _extentCacheValid = false;
+		if (!geom.crs().isConsistent(_crs)) {
+			throw CRSMismatchException("Geometry CRS does not match dataset CRS");
+		}
+		_geometries.at(index) = geom;
+		_extentCacheValid = false;
 	}
     template<class GEOM>
 	inline void VectorDataset<GEOM>::addGeometry(const GEOM& g)
@@ -844,6 +859,7 @@ namespace lapis {
 	inline void VectorDataset<GEOM>::defineCrs(const CoordRef& crs)
 	{
         _crs = crs;
+		_extentCacheValid = false;
 		for (GEOM& geometry : _geometries) {
 			geometry.setCrs(crs);
         }
@@ -987,13 +1003,13 @@ namespace lapis {
             throw CRSMismatchException("Cannot append vector file " + filename + " with different CRS");
         }
 
-		OGRFeature* exampleFeature = layer->GetFeature(0);
+		OGRFeatureDefn* definition = layer->GetLayerDefn();
 		for (const std::string& fieldName : getAllFieldNames()) {
-            int idx = exampleFeature->GetFieldIndex(fieldName.c_str());
+			int idx = definition->GetFieldIndex(fieldName.c_str());
 			if (idx == -1) {
                 throw std::runtime_error("Field " + fieldName + " not found in " + filename + " when appending vector dataset");
 			}
-			OGRFieldDefn* field = exampleFeature->GetFieldDefnRef(idx);
+			OGRFieldDefn* field = definition->GetFieldDefn(idx);
 			switch (field->GetType()) {
 			case OFTInteger:
 			case OFTInteger64:
@@ -1020,6 +1036,9 @@ namespace lapis {
         reserve(nFeature() + layer->GetFeatureCount());
 		for (const OGRFeatureUniquePtr& feature : layer) {
 			OGRGeometry* gdalGeometry = feature->GetGeometryRef();
+			if (!gdalGeometry) {
+				throw InvalidVectorFileException("Feature has no geometry in " + filename);
+			}
 			GEOM lapisGeometry{ *gdalGeometry, otherCrs };
 			addGeometry(lapisGeometry);
 			for (const std::string& fieldName : getAllFieldNames()) {

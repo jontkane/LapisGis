@@ -1,6 +1,6 @@
 #pragma once
 #ifndef LP_GISEXCEPTIONS_H
-#define LP_GISEXCEPTION_H
+#define LP_GISEXCEPTIONS_H
 
 #include"gis_pch.hpp"
 
@@ -21,7 +21,7 @@ namespace lapis {
 	};
 	class EmptyCRSException : public LapisGisException {
 	public:
-		EmptyCRSException(const std::string& s = "") : LapisGisException("EmptyCRSException: ") {}
+		EmptyCRSException(const std::string& s = "") : LapisGisException("EmptyCRSException: " + s) {}
 	};
 
 	class InvalidExtentException : public LapisGisException {
@@ -65,6 +65,11 @@ namespace lapis {
 	public:
 		ImproperUnitsException(const std::string& s = "") : LapisGisException("ImproperUnitsException: " + s) {}
 	};
+
+    class CRSTransformationException : public LapisGisException {
+    public:
+        CRSTransformationException(const std::string& s = "") : LapisGisException("CRSTransformationException: " + s) {}
+    };
 }
 
 #endif

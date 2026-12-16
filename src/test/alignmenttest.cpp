@@ -143,7 +143,7 @@ namespace lapis {
 
 		Extent e{ 2,103,-1,98 };
 		Extent aligned = a.alignExtent(e, SnapType::near);
-		EXPECT_EQ(Extent(0,100,0,100), aligned);
+		EXPECT_EQ(Extent(0, 100, 0, 100), aligned);
 
 		aligned = a.alignExtent(e, SnapType::in);
 		Extent exp{ 10,100,0,90 };
@@ -156,23 +156,6 @@ namespace lapis {
 		aligned = a.alignExtent(e, SnapType::ll);
 		exp = Extent(0, 100, -10, 90);
 		EXPECT_EQ(exp, aligned);
-	}
-
-	TEST(AlignmentTest, cellsFromExtent) {
-		Alignment a{ Extent(0,100,0,100),10,10 };
-		Extent e{ 2,18,2,19 };
-		std::vector<cell_t> cells = a.cellsFromExtent(e, SnapType::near);
-
-		std::set<cell_t> exp = { 80,81,90,91 };
-
-		std::set<cell_t> found;
-		for (cell_t cell : cells) {
-			EXPECT_TRUE(exp.contains(cell));
-			EXPECT_FALSE(found.contains(cell));
-			found.insert(cell);
-		}
-		EXPECT_EQ(found.size(), 4);
-
 	}
 
 	TEST(AlignmentTest, cellIterator) {
@@ -211,7 +194,7 @@ namespace lapis {
 		EXPECT_EQ(9, rc.maxrow);
 
 		e = Extent(200, 300, 200, 300);
-		EXPECT_ANY_THROW(a.rowColExtent(e, SnapType::near));
+		EXPECT_TRUE(a.rowColExtent(e, SnapType::near).empty());
 
 		e = Extent(0, 30, 0, 30, CoordRef("2966"));
 		EXPECT_ANY_THROW(a.rowColExtent(e, SnapType::near));
@@ -325,19 +308,346 @@ namespace lapis {
 		EXPECT_EQ(transformed.xres(), transformed.yres());
 		EXPECT_EQ(a.ncol(), transformed.ncol());
 		EXPECT_EQ(a.nrow(), transformed.nrow());
-		Extent extentOnly = QuadExtent(a, meters).outerExtent();
+        Extent extentOnly = projectExtentOuter(a, meters);
 		EXPECT_NEAR(transformed.xmin(), extentOnly.xmin(), 1); //these two algorithms can be expected to drift a bit but shouldn't ever be too far off
 		EXPECT_NEAR(transformed.ymin(), extentOnly.ymin(), 1);
 
 		transformed = transformAlignment(a, degrees);
 		EXPECT_EQ(a.ncol(), transformed.ncol());
 		EXPECT_EQ(a.nrow(), transformed.nrow());
-		extentOnly = QuadExtent(a, degrees).outerExtent();
+		extentOnly = projectExtentOuter(a, degrees);
 		EXPECT_NEAR(transformed.xmin(), extentOnly.xmin(), 0.001);
 		EXPECT_NEAR(transformed.xmax(), extentOnly.xmax(), 0.001);
 		EXPECT_NEAR(transformed.ymin(), extentOnly.ymin(), 0.001);
 		EXPECT_NEAR(transformed.ymax(), extentOnly.ymax(), 0.001);
+	}
 
+	TEST(AlignmentTest, inconsistentOrigins) {
+		Alignment a{ 2, 2, 10, 10, 10, 10 };
+		Alignment b{ 8, 8, 10, 10, 10, 10 };
 
+		EXPECT_FALSE(a.consistentAlignment(b));
+		EXPECT_FALSE(b.consistentAlignment(a));
+	}
+
+	TEST(AlignmentTest, reflectedOrigins) {
+		Alignment a{ 2, 2, 10, 10, 10, 10 };
+		Alignment b{ 8, 8, 10, 10, 10, 10 };
+
+		EXPECT_FALSE(a.consistentAlignment(b));
+		EXPECT_FALSE(b.consistentAlignment(a));
+	}
+
+	TEST(AlignmentTest, equivalentOrigins) {
+		Alignment a{ 0, 0, 10, 10, 10, 10 };
+
+		Alignment b{
+			10 - 1e-10, 10 - 1e-10,
+			10, 10, 10, 10
+		};
+
+		EXPECT_TRUE(a.consistentAlignment(b));
+		EXPECT_TRUE(b.consistentAlignment(a));
+
+		Alignment c{ -30, -40, 10, 10, 10, 10 };
+
+		EXPECT_TRUE(a.consistentAlignment(c));
+		EXPECT_TRUE(c.consistentAlignment(a));
+	}
+
+	TEST(AlignmentTest, inconsistentResolution) {
+		Alignment a{ 0, 0, 100, 100, 1, 1 };
+
+		Alignment b{
+			0, 0, 100, 100, 1.00009, 1
+		};
+
+		EXPECT_FALSE(a.consistentAlignment(b));
+		EXPECT_FALSE(b.consistentAlignment(a));
+	}
+
+	TEST(AlignmentTest, fractionalResolution) {
+		CoordRef crs("2927");
+
+		// One meter expressed in US survey feet.
+		coord_t res = 3937.0 / 1200.0;
+
+		Alignment a{
+			2000000, 500000,
+			1000, 1000,
+			res, res, crs
+		};
+
+		Alignment b{
+			a.xmin() + 500 * res,
+			a.ymin() + 500 * res,
+			1000, 1000,
+			res, res, crs
+		};
+
+		EXPECT_TRUE(a.consistentAlignment(b));
+		EXPECT_TRUE(b.consistentAlignment(a));
+
+		for (SnapType snap : {
+			SnapType::in,
+				SnapType::out,
+				SnapType::near,
+				SnapType::ll
+		}) {
+			Extent snapped = a.alignExtent(a, snap);
+
+			EXPECT_NEAR(a.xmin(), snapped.xmin(), 1e-8);
+			EXPECT_NEAR(a.xmax(), snapped.xmax(), 1e-8);
+			EXPECT_NEAR(a.ymin(), snapped.ymin(), 1e-8);
+			EXPECT_NEAR(a.ymax(), snapped.ymax(), 1e-8);
+		}
+
+		Alignment reconstructed{
+			static_cast<const Extent&>(a),
+			a.xmin(), a.ymin(),
+			res, res
+		};
+
+		EXPECT_EQ(a.nrow(), reconstructed.nrow());
+		EXPECT_EQ(a.ncol(), reconstructed.ncol());
+
+		EXPECT_TRUE(a.consistentAlignment(reconstructed));
+		EXPECT_EQ(a, reconstructed);
+	}
+
+	TEST(AlignmentTest, originConstructorCoverage) {
+		Extent e{ -13, 27, -18, 32 };
+
+		Alignment a{ e, 2, 3, 10, 10 };
+
+		EXPECT_EQ(a.xmin(), -18);
+		EXPECT_EQ(a.xmax(), 32);
+
+		EXPECT_EQ(a.ymin(), -27);
+		EXPECT_EQ(a.ymax(), 33);
+
+		EXPECT_EQ(a.ncol(), 5);
+		EXPECT_EQ(a.nrow(), 6);
+	}
+
+	TEST(AlignmentTest, originConstructorRounding) {
+		Extent e{
+			0,
+			std::nextafter(3.0, 4.0),
+			0,
+			std::nextafter(3.0, 4.0)
+		};
+
+		Alignment a{ e, 0, 0, 0.1, 0.1 };
+
+		EXPECT_EQ(a.ncol(), 30);
+		EXPECT_EQ(a.nrow(), 30);
+
+		EXPECT_NEAR(a.xmax(), 3, 1e-10);
+		EXPECT_NEAR(a.ymax(), 3, 1e-10);
+	}
+
+	TEST(AlignmentTest, emptyCellSelection) {
+		Alignment a{ 0, 0, 10, 10, 10, 10 };
+
+		Extent small{ 2, 8, 2, 8 };
+		Extent outside{ 200, 300, 200, 300 };
+		Extent touching{ 100, 110, 20, 30 };
+
+		EXPECT_TRUE(
+			a.rowColExtent(small, SnapType::in).empty()
+		);
+
+		EXPECT_TRUE(
+			a.rowColExtent(outside, SnapType::near).empty()
+		);
+
+		EXPECT_TRUE(
+			a.rowColExtent(touching, SnapType::near).empty()
+		);
+
+		size_t count = 0;
+
+		for (cell_t cell :
+		CellIterator(a, small, SnapType::in)) {
+			++count;
+		}
+
+		EXPECT_EQ(count, 0);
+
+		for (cell_t cell :
+		CellIterator(a, outside, SnapType::near)) {
+			++count;
+		}
+
+		EXPECT_EQ(count, 0);
+
+		for (cell_t cell : CellIterator(Alignment{})) {
+			++count;
+		}
+
+		EXPECT_EQ(count, 0);
+	}
+
+	TEST(AlignmentTest, cellIteratorSnapTypes) {
+		Alignment a{ 0, 0, 4, 4, 10, 10 };
+		Extent e{ 2, 18, 2, 19 };
+
+		auto collect = [&](SnapType snap) {
+			std::vector<cell_t> cells;
+
+			for (cell_t cell : CellIterator(a, e, snap)) {
+				cells.push_back(cell);
+			}
+
+			return cells;
+			};
+
+		std::vector<cell_t> expectedNear{
+			8, 9, 12, 13
+		};
+
+		std::vector<cell_t> expectedLL{
+			12
+		};
+
+		EXPECT_EQ(collect(SnapType::near), expectedNear);
+		EXPECT_EQ(collect(SnapType::out), expectedNear);
+		EXPECT_EQ(collect(SnapType::ll), expectedLL);
+		EXPECT_TRUE(collect(SnapType::in).empty());
+	}
+
+	TEST(AlignmentTest, cellIteratorClippedExtent) {
+		Alignment a{ 0, 0, 4, 4, 10, 10 };
+
+		Extent e{ -20, 20, -20, 20 };
+
+		std::vector<cell_t> cells;
+
+		for (cell_t cell :
+		CellIterator(a, e, SnapType::near)) {
+			cells.push_back(cell);
+		}
+
+		std::vector<cell_t> expected{
+			8, 9, 12, 13
+		};
+
+		EXPECT_EQ(cells, expected);
+	}
+
+	TEST(AlignmentTest, cellIteratorFullExtent) {
+		Alignment a{ 0, 0, 4, 4, 10, 10 };
+
+		cell_t expected = 0;
+
+		for (cell_t cell : CellIterator(a)) {
+			EXPECT_EQ(cell, expected);
+			++expected;
+		}
+
+		EXPECT_EQ(expected, a.ncell());
+	}
+
+	TEST(AlignmentTest, invalidCoordinateIndexing) {
+		Alignment a{ 0, 0, 10, 10, 10, 10 };
+
+		coord_t nan =
+			std::numeric_limits<coord_t>::quiet_NaN();
+
+		EXPECT_THROW(
+			a.colFromX(nan),
+			OutsideExtentException
+		);
+
+		EXPECT_THROW(
+			a.rowFromY(nan),
+			OutsideExtentException
+		);
+
+		EXPECT_THROW(
+			a.cellFromXY(nan, 50),
+			OutsideExtentException
+		);
+
+		EXPECT_THROW(
+			a.cellFromXY(50, nan),
+			OutsideExtentException
+		);
+
+		Alignment empty;
+
+		EXPECT_THROW(
+			empty.cellFromXY(0, 0),
+			OutsideExtentException
+		);
+	}
+
+	TEST(AlignmentTest, cornerIndexing) {
+		Alignment a{ 0, 0, 10, 10, 10, 10 };
+
+		EXPECT_EQ(a.cellFromXY(0, 100), 0);
+		EXPECT_EQ(a.cellFromXY(100, 100), 9);
+		EXPECT_EQ(a.cellFromXY(0, 0), 90);
+		EXPECT_EQ(a.cellFromXY(100, 0), 99);
+	}
+
+	TEST(AlignmentTest, invalidOriginConstructor) {
+		Extent e{ 0, 100, 0, 100 };
+
+		coord_t nan =
+			std::numeric_limits<coord_t>::quiet_NaN();
+
+		EXPECT_THROW(
+			(Alignment{ e, 0, 0, 0, 10 }),
+			InvalidAlignmentException
+		);
+
+		EXPECT_THROW(
+			(Alignment{ e, 0, 0, 10, 0 }),
+			InvalidAlignmentException
+		);
+
+		EXPECT_THROW(
+			(Alignment{ e, 0, 0, nan, 10 }),
+			InvalidAlignmentException
+		);
+
+		EXPECT_THROW(
+			(Alignment{ e, nan, 0, 10, 10 }),
+			InvalidAlignmentException
+		);
+
+		// More columns than rowcol_t can represent.
+		EXPECT_THROW(
+			(Alignment{ e, 0, 0, 1e-10, 10 }),
+			InvalidAlignmentException
+		);
+	}
+
+	TEST(AlignmentTest, transformedAlignmentCoverage) {
+		CoordRef feet("2927");
+		CoordRef meters("32610");
+
+		Alignment a{
+			950000, 1400000,
+			100, 100,
+			10, 10, feet
+		};
+
+		Alignment b = transformAlignment(a, meters);
+
+		Extent projected = projectExtentOuter(a, meters);
+
+		EXPECT_EQ(a.nrow(), b.nrow());
+		EXPECT_EQ(a.ncol(), b.ncol());
+
+		constexpr coord_t tolerance = 1e-7;
+
+		EXPECT_LE(b.xmin(), projected.xmin() + tolerance);
+		EXPECT_LE(b.ymin(), projected.ymin() + tolerance);
+
+		EXPECT_GE(b.xmax(), projected.xmax() - tolerance);
+		EXPECT_GE(b.ymax(), projected.ymax() - tolerance);
 	}
 }

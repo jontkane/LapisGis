@@ -20,7 +20,6 @@
 #include"LasReader.hpp"
 #include"MultiBandRaster.hpp"
 #include"ProjWrappers.hpp"
-#include"QuadExtent.hpp"
 #include"Raster.hpp"
 #include"RasterAlgos.hpp"
 #include"Unit.hpp"

@@ -3,5 +3,6 @@
 #define LP_TESTPCH_H
 
 #include<gtest/gtest.h>
+#include<barrier>
 
 #endif

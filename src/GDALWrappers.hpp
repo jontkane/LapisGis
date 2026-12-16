@@ -17,7 +17,7 @@ namespace lapis {
 	UniqueGdalDataset makeUniqueGdalDataset(GDALDataset* p);
 	UniqueGdalDataset gdalCreateWrapperRaster(const std::string& driver, const std::string& file, int ncol, int nrow, GDALDataType gdt);
 	UniqueGdalDataset gdalCreateWrapperVector(const std::string& file);
-	UniqueGdalDataset rasterGDALWrapper(const std::string& filename);
+	UniqueGdalDataset rasterGDALWrapper(const std::string& filename, bool update = false);
 	UniqueGdalDataset vectorGDALWrapper(const std::string& filename);
 
 	using UniqueCslString = std::unique_ptr<char*, void(*)(char**)>;
