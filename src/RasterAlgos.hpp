@@ -7,7 +7,9 @@
 
 namespace lapis {
 
-
+#ifdef near
+#undef near
+#endif
 
 	//more optimized versions of aggregate for the calls which get made the most
 	template<class T>
