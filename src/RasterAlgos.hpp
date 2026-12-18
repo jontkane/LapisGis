@@ -8,6 +8,9 @@
 
 namespace lapis {
 
+#ifdef near
+#undef near
+#endif
 	namespace {
 		//a helper function for optional arithmetic
 		//you pass in a function and arguments that support .value() and .has_value()
