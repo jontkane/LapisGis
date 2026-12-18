@@ -97,6 +97,31 @@ namespace lapis {
 				return _point10()->scanAngle();
 			}
 
+			int16_t rawScanAngle() const {
+				if (_ispoint14) {
+					return _point14()->rawScanAngle;
+				}
+				return _point10()->rawScanAngle;
+			}
+
+			bool usesExtendedScanAngle() const {
+				return _ispoint14;
+			}
+
+			bool scanDirectionFlag() const {
+				if (_ispoint14) {
+					return _point14()->scanDirectionFlag();
+				}
+				return _point10()->scanDirectionFlag();
+			}
+
+			bool edgeOfFlightline() const {
+				if (_ispoint14) {
+					return _point14()->edgeOfFlightline();
+				}
+				return _point10()->edgeOfFlightline();
+			}
+
 			//user data
 			//point source ID
 

@@ -89,8 +89,12 @@ namespace lapis {
 		UnitConverter(const Unit& source, const Unit& dest);
 		UnitConverter(const std::optional<Unit>& source, const std::optional<Unit>& dest);
 
-        double convertOne(double value) const;
-        double operator()(double value) const;
+		double convertOne(double value) const {
+			return value * _conv;
+		}
+		double operator()(double value) const {
+			return convertOne(value);
+		}
 
 		//This function converts values in a contiguous container, which is not necessarily an array of coord_t
 		//The span variable indicates the distance between successive values to convert

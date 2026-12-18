@@ -122,12 +122,4 @@ namespace lapis {
         }
     }
 
-    double UnitConverter::convertOne(double value) const {
-        return value * _conv;
-    }
-
-    double UnitConverter::operator()(double value) const {
-        return convertOne(value);
-    }
-
 }

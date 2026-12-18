@@ -51,7 +51,31 @@ namespace lapis {
 				continue;
 			}
 
-			points.emplace_back(x(), y(), z(), intensity(), returnNumber());
+			uint8_t flags = 0;
+
+			if (synthetic()) {
+				flags |= LasPoint::syntheticBit;
+			}
+			if (keypoint()) {
+				flags |= LasPoint::keypointBit;
+			}
+			if (withheld()) {
+				flags |= LasPoint::withheldBit;
+			}
+			if (overlap()) {
+				flags |= LasPoint::overlapBit;
+			}
+			if (scanDirectionFlag()) {
+				flags |= LasPoint::scanDirectionBit;
+			}
+			if (edgeOfFlightline()) {
+				flags |= LasPoint::edgeOfFlightlineBit;
+			}
+			if (usesExtendedScanAngle()) {
+				flags |= LasPoint::extendedScanAngleBit;
+			}
+
+			points.emplace_back(x(),y(),z(),intensity(),returnNumber(),numberOfReturns(),classification(),rawScanAngle(),flags);
 		}
 	
 		return points;
@@ -65,6 +89,7 @@ namespace lapis {
 	void LasReader::reset()
 	{
 		LasReader replacement{ _filename };
+		replacement.defineCRS(_crs);
 		replacement._filters = std::move(_filters);
 		*this = std::move(replacement);
 	}

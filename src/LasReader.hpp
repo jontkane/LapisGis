@@ -15,14 +15,103 @@ namespace lapis {
 
 	//This is a struct designed for storing the important parts of a lidar point
 	//to avoid storing stuff like GPS time for every single point once it ceases to be useful
-	struct LasPoint {
-		coord_t x, y, z;
-		int intensity;
-		uint8_t returnNumber;
+    struct LasPoint {
+        coord_t x = 0;
+        coord_t y = 0;
+        coord_t z = 0;
 
-		LasPoint() : x(0), y(0), z(0), intensity(0), returnNumber(0) {}
-		LasPoint(coord_t x, coord_t y, coord_t z, int intensity, uint8_t returnNumber) : x(x), y(y), z(z), intensity(intensity), returnNumber(returnNumber) {}
-	};
+        uint16_t intensity = 0;
+        int16_t rawScanAngle = 0;
+
+        uint8_t returnNumber = 0;
+        uint8_t numberOfReturns = 0;
+        uint8_t classification = 0;
+        uint8_t flags = 0;
+
+        enum Flag : uint8_t {
+            syntheticBit = 0b00000001,
+            keypointBit = 0b00000010,
+            withheldBit = 0b00000100,
+            overlapBit = 0b00001000,
+            scanDirectionBit = 0b00010000,
+            edgeOfFlightlineBit = 0b00100000,
+            extendedScanAngleBit = 0b01000000,
+            reservedBit = 0b10000000
+        };
+
+        LasPoint() = default;
+
+        LasPoint(
+            coord_t x,
+            coord_t y,
+            coord_t z,
+            uint16_t intensity,
+            uint8_t returnNumber,
+            uint8_t numberOfReturns = 0,
+            uint8_t classification = 0,
+            int16_t rawScanAngle = 0,
+            uint8_t flags = 0
+        )
+            : x(x),
+            y(y),
+            z(z),
+            intensity(intensity),
+            rawScanAngle(rawScanAngle),
+            returnNumber(returnNumber),
+            numberOfReturns(numberOfReturns),
+            classification(classification),
+            flags(flags)
+        {}
+
+        bool synthetic() const noexcept {
+            return flags & syntheticBit;
+        }
+
+        bool keypoint() const noexcept {
+            return flags & keypointBit;
+        }
+
+        bool withheld() const noexcept {
+            return flags & withheldBit;
+        }
+
+        bool overlap() const noexcept {
+            return flags & overlapBit;
+        }
+
+        bool scanDirectionFlag() const noexcept {
+            return flags & scanDirectionBit;
+        }
+
+        bool edgeOfFlightline() const noexcept {
+            return flags & edgeOfFlightlineBit;
+        }
+
+        bool usesExtendedScanAngle() const noexcept {
+            return flags & extendedScanAngleBit;
+        }
+
+        // Returns the scan angle in degrees, regardless
+        // of the original LAS point format.
+        double scanAngle() const noexcept {
+            return usesExtendedScanAngle()
+                ? static_cast<double>(rawScanAngle) * 0.006
+                : static_cast<double>(rawScanAngle);
+        }
+
+        void setFlag(Flag flag, bool value) noexcept {
+            if (value) {
+                flags |= flag;
+            }
+            else {
+                flags &= static_cast<uint8_t>(~flag);
+            }
+        }
+    };
+
+    static_assert(sizeof(LasPoint) <= 32);
+    static_assert(std::is_trivially_copyable_v<LasPoint>);
+    static_assert(std::is_standard_layout_v<LasPoint>);
 
 	using LidarPointVector = CoordVector3D<LasPoint>;
 

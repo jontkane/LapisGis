@@ -3,13 +3,19 @@
 #include"GisExceptions.hpp"
 
 namespace lapis {
-	CurrentLasPoint::CurrentLasPoint(const std::string& file)  {
+	CurrentLasPoint::CurrentLasPoint(const std::string& file) {
 
 		_las = LasIO(file);
 
 		_buffer.resize((size_t)_las.header.PointLength);
 
-		_setFromLasIO(_las);
+		try {
+			_setFromLasIO(_las);
+		}
+		catch (const std::exception& e) {
+            //unifying errors; failure to open a las file should always be an InvalidLasFileException
+			throw InvalidLasFileException("Failed to set from LasIO: " + std::string(e.what()));
+		}
 		_nPoints = _las.header.NumberOfPoints();
 
 		_ispoint14 = _las.header.PointFormat() >= 6;
